@@ -208,16 +208,15 @@ import UIKit
         let urls = entries.map { textURL($0.id) }
         let slots = Slots(urls.count)
         DispatchQueue.concurrentPerform(iterations: urls.count) { i in
-            // Each iteration writes only its own slot.
+            // Each iteration writes only its own slot in raw buffers (no Swift Array CoW mutation).
             guard let data = try? Data(contentsOf: urls[i]) else { slots.missing[i] = true; return }
             slots.texts[i] = Store.decode(data)
         }
-        let decoded = slots.texts, missing = slots.missing
         var maxPosition = entries.compactMap(\.position).max() ?? 0
         let now = Date()
         for (i, e) in entries.enumerated() {
-            if missing[i] { out.missingText.append(e.id) }
-            let storage = NSTextStorage(string: (decoded[i] ?? "") as String)
+            if slots.missing[i] { out.missingText.append(e.id) }
+            let storage = NSTextStorage(string: (slots.texts[i] ?? "") as String)
             let position: Double
             if let p = e.position { position = p } else { maxPosition += 1; position = maxPosition }
             out.notes.append(Note(id: e.id, title: e.title ?? "", created: e.created ?? e.modified ?? now,
@@ -235,10 +234,24 @@ import UIKit
         return out
     }
 
-    private final class Slots: @unchecked Sendable {
-        var texts: [NSString?]
-        var missing: [Bool]
-        init(_ n: Int) { texts = Array(repeating: nil, count: n); missing = Array(repeating: false, count: n) }
+    /// Fixed raw buffers so concurrentPerform can write disjoint slots without Swift Array CoW races.
+    private final class Slots: @unchecked Sendable { // disjoint raw buffer indices written per concurrentPerform iteration
+        let count: Int
+        let texts: UnsafeMutablePointer<NSString?>
+        let missing: UnsafeMutablePointer<Bool>
+        init(_ n: Int) {
+            count = n
+            texts = .allocate(capacity: n)
+            texts.initialize(repeating: nil, count: n)
+            missing = .allocate(capacity: n)
+            missing.initialize(repeating: false, count: n)
+        }
+        deinit {
+            texts.deinitialize(count: count)
+            texts.deallocate()
+            missing.deinitialize(count: count)
+            missing.deallocate()
+        }
     }
 
     nonisolated static func decode(_ data: Data) -> NSString {
