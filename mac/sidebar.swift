@@ -204,13 +204,14 @@ extension NSPasteboard.PasteboardType {
     /// The rows the table shows now, by note.
     private var shownIDs: [String] = []
 
-    /// Rows that come and go and move do so with the table's own animations (a new note fades in where it lands, a
-    /// deleted one fades out, a moved one slides), as Notes' and Reminders' lists do; anything else reloads.
+    /// Rows that go and move do so with the table's own animations (a deleted one fades out, a moved one slides), as
+    /// Notes' and Reminders' lists do; a row that comes lands at once (below); anything else reloads.
     private func update(to new: [String]) {
         let old = shownIDs
         shownIDs = new
         guard !old.isEmpty, old != new, view.window?.isVisible == true else { table.reloadData(); return }
         let oldSet = Set(old), newSet = Set(new)
+        var snap = false
         NSAnimationContext.runAnimationGroup { _ in
             table.beginUpdates()
             if oldSet == newSet {
@@ -226,11 +227,27 @@ extension NSPasteboard.PasteboardType {
                 if kept != new.filter({ oldSet.contains($0) }) {
                     table.endUpdates(); table.reloadData(); return
                 }
-                table.removeRows(at: removed, withAnimation: .effectFade)
                 let added = IndexSet(new.enumerated().filter { !oldSet.contains($0.element) }.map(\.offset))
-                table.insertRows(at: added, withAnimation: .effectFade)
+                if added.isEmpty {
+                    table.removeRows(at: removed, withAnimation: .effectFade)
+                } else {
+                    table.removeRows(at: removed, withAnimation: [])
+                    table.insertRows(at: added, withAnimation: [])
+                    snap = true
+                }
             }
             table.endUpdates()
+        }
+        if snap {
+            // Rows that come land at once, and every row stands where it belongs at once, a slide still under way
+            // included. The table's own insert slid the rows below while the new one faded in over them: the new row
+            // drew over its neighbour, and right after an empty note vanished (its neighbour sliding up into its
+            // place) ⌘N turned that slide back down under the new row (his recording 2026-12-02, «скрученная»).
+            table.enumerateAvailableRowViews { v, _ in
+                v.layer?.removeAllAnimations()
+                v.alphaValue = 1
+            }
+            for v in table.subviews where v.layer?.animationKeys()?.isEmpty == false { v.layer?.removeAllAnimations() }
         }
         // Names may have changed under rows that stayed.
         table.reloadData(forRowIndexes: IndexSet(integersIn: 0..<new.count), columnIndexes: [0])
@@ -288,10 +305,10 @@ extension NSPasteboard.PasteboardType {
         library.delete(list)
     }
 
-    /// A click on empty space in the list: back to the open note alone; an open note left empty and never renamed goes
+    /// A click on empty space in the list: back to the open note alone; an open note left empty goes
     /// then, as it goes when another note is clicked (his recording 2026-11-25: Apple Notes keeps it there, «плохо»).
     func clickedEmpty() {
-        if let id = openID, let n = library.note(id: id), n.length == 0, !n.renamed, library.notes.count > 1,
+        if let id = openID, let n = library.note(id: id), n.length == 0, library.notes.count > 1,
            !library.pastes.contains(where: { $0.note === n }) {
             library.leave(n)
         } else {

@@ -42,8 +42,9 @@ One `Library` object per process owns everything; the UI only reads it and calls
   - `newNote() -> Note` (default name; manual order puts it last), `delete(_ notes: [Note])`, `rename(_:to:)`,
     `move(_ notes:, toIndex:)` (manual order), `note(id:)`.
   - `lastOpen: UUID?` per device (not synced): the window always opens on it.
-  - `leave(_ note:)`: called when the UI switches away from a note; a note left empty that was never renamed is
-    removed silently (as Apple Notes drops an empty note), the last one too (then there are no notes). Not an undo step.
+  - `leave(_ note:)`: called when the UI switches away from a note; a note left empty is removed silently, renamed or
+    not, pinned or not (as Apple Notes drops an empty note; his word 2026-12-02), the last one too (then there are no
+    notes). Not an undo step.
   - When there are no notes, the editor stays editable and the first edit creates a note (`ensureNote()`): input
     never goes nowhere.
 - `History` (one per process, wraps one `UndoManager`): one time-ordered undo history for text edits in every note
@@ -89,7 +90,7 @@ Keep both objects alive (the library holds them weakly).
   English strings have «Pinned» for the pinned group's heading; the heading of the rest was not found there), `sort`, `ascending` (ignored by `.manual`), `textSize` (percent; snaps to
   `Library.textSizes` = 50 75 100 125 150 175 200 250 300), `lastOpen` (the UI sets it whenever it shows a note; after
   a delete it moves to the note that took the open one's place, else the one above), `history`, `note(id:)`,
-  `contains(_:)`, `newNote()`, `ensureNote()`, `delete(_:)`, `leave(_:)` (a note left empty and never renamed vanishes, the last one too: zero notes is a normal state, the UI
+  `contains(_:)`, `newNote()`, `ensureNote()`, `delete(_:)`, `leave(_:)` (a note left empty vanishes, renamed or pinned too, the last one too: zero notes is a normal state, the UI
   shows the empty state and the first key makes a note; only a note the person made or emptied on this device while
   the app runs: one that came empty from iCloud or from disk and was not touched here stays, since another device may
   have it open or its text may not have arrived), `rename(_:to:)` (an empty name gives the
@@ -250,7 +251,11 @@ Keep both objects alive (the library holds them weakly).
   changes). `trial monkey` (mac/monkey.swift) is the check: random sheet, ⌘-drag, resize and
   sidebar actions, at rest no layout of the bar, CPU ~0, the right-click menu, nothing in » at the minimum.
   `sidebar.swift` the list (two-line rows as Apple Notes, «Pinned» and «Notes» groups that scroll with the rows,
-  selection, rename, drag inside a group, delete, copy, search, animated rows; while a row is dragged the rows stay as
+  selection, rename, drag inside a group, delete, copy, search, animated rows: a row that goes fades out and the rows
+  below slide up, a moved row slides, but a row that comes lands at once with every row snapped to its place, a slide
+  under way included (the table's own insert faded the new row in over its sliding neighbour, and ⌘N right after an
+  empty note vanished turned the neighbour's slide back under the new row: his recording 2026-12-02; `rowgeom` and
+  `rowtrace` in trial.swift measure it); while a row is dragged the rows stay as
   they are and the move is made after the drag session ends: a change under it crashed AppKit, 2026-11-25 14:09:58;
   a right click on empty space offers New Note); `editor.swift` a TextKit 1 view per note (12 kept; a note left is
   taken out of the window, not hidden, so live resize touches only the open one; one layout manager per storage, ever:

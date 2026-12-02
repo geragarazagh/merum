@@ -26,6 +26,9 @@
 //   monkey <n> <seed>, barcheck <label>, idle <s>       the toolbar's monkey test and its checks at rest (monkey.swift)
 //   sbsweep, sbneed                                     the bar at the minimum for every sidebar width; the note's need per width
 //   tbadd <id> <i>, sheet open|close, tomin, unfold, relayout view|nudge, itemframes   single bar steps and looks
+//   clickrow <row>, rowgeom <label>, rowtrace <label> <frames>, offscreen [opaque]   a real click in the list; the
+//                                                       rows' places as computed and as drawn, frame by frame; the
+//                                                       window out of sight (opaque: for pictures by its id in <dir>/winid)
 #if TRIALS
 import AppKit
 import Carbon.HIToolbox
@@ -721,6 +724,80 @@ import Carbon.HIToolbox
             let t0 = CACurrentMediaTime()
             let f = Saver.fileName(n.title)
             record(["savename": f.utf8.count, "ms": (CACurrentMediaTime() - t0) * 1000])
+        case "rowgeom":
+            // rowgeom <label>: every row's place as the table computes it and as its row view is drawn, and whether
+            // two drawn rows overlap (the list glitch of 2026-12-02: a new row drawn over its neighbour).
+            let t = app.main.list.table
+            var rows: [[String: Any]] = []
+            var drawn: [(String, NSRect)] = []
+            for i in 0..<t.numberOfRows {
+                let key = app.main.list.rows.indices.contains(i) ? app.main.list.rows[i].key : "?"
+                var o: [String: Any] = ["row": i, "key": String(key.prefix(10)), "rect": NSStringFromRect(t.rect(ofRow: i))]
+                if let v = t.rowView(atRow: i, makeIfNecessary: false) {
+                    let f = v.layer?.presentation()?.frame ?? v.frame
+                    o["view"] = NSStringFromRect(v.frame); o["shown"] = NSStringFromRect(f); o["alpha"] = v.alphaValue
+                    drawn.append((key, f))
+                }
+                rows.append(o)
+            }
+            var overlaps: [String] = []
+            for (i, a) in drawn.enumerated() { for b in drawn[(i + 1)...] where a.1.intersection(b.1).height > 0.5 { overlaps.append(String(a.0.prefix(8)) + "/" + String(b.0.prefix(8))) } }
+            var views = 0
+            t.enumerateAvailableRowViews { _, _ in views += 1 }
+            // Each row's height as its kind wants it, and rows in order without overlap, as computed and as drawn.
+            var bad: [String] = []
+            var prev: NSRect?
+            for i in 0..<t.numberOfRows {
+                let r = t.rect(ofRow: i)
+                let want = app.main.list.note(at: i) == nil ? NoteCell.headerHeight : NoteCell.height
+                if abs(r.height - want) > 0.5 { bad.append("row \(i) height \(r.height) want \(want)") }
+                if let p = prev, r.minY < p.maxY - 0.5 { bad.append("row \(i) at \(r.minY) over row above ending \(p.maxY)") }
+                if let v = t.rowView(atRow: i, makeIfNecessary: false), abs(v.frame.minY - r.minY) > 0.5 || abs(v.frame.height - r.height) > 0.5 {
+                    bad.append("row \(i) view \(NSStringFromRect(v.frame)) rect \(NSStringFromRect(r))")
+                }
+                prev = r
+            }
+            if t.numberOfRows != app.main.list.rows.count { bad.append("table rows \(t.numberOfRows) model \(app.main.list.rows.count)") }
+            record(["rowgeom": w.count > 1 ? w[1] : "", "rows": rows, "overlaps": overlaps, "rowViews": views, "bad": bad])
+        case "clickrow":
+            // clickrow <row>: a real click (mouse down and up posted as events) in the middle of a list row.
+            let t = app.main.list.table
+            guard let i = Int(w[1]), i < t.numberOfRows, let win = t.window else { return }
+            let r = t.rect(ofRow: i)
+            let p = t.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                    NSApp.postEvent(e, atStart: false)
+                }
+            }
+        case "rowtrace":
+            // rowtrace <label> <frames>: every view the table holds (rows animating out too) once a frame: the name it
+            // shows, where it is drawn and how opaque, as the window server composites it (presentation layers).
+            let t = app.main.list.table
+            for f in 0..<(Int(w.count > 2 ? w[2] : "20") ?? 20) {
+                var items: [String] = []
+                for v in t.subviews {
+                    let pl = v.layer?.presentation()
+                    let fr = pl?.frame ?? v.frame
+                    let op = pl?.opacity ?? Float(v.alphaValue)
+                    func label(_ x: NSView) -> String? {
+                        if let c = x as? NSTableCellView { return c.textField?.stringValue }
+                        for s in x.subviews { if let l = label(s) { return l } }
+                        return nil
+                    }
+                    if v.isHidden || op < 0.02 { continue }
+                    items.append("\(label(v) ?? type(of: v).description())@\(Int(fr.minY.rounded()))+\(Int(fr.height.rounded())) a\(String(format: "%.2f", op))")
+                }
+                record(["rowtrace": w[1], "frame": f, "views": items])
+                try? await Task.sleep(nanoseconds: 16_000_000)
+            }
+        case "offscreen":
+            // The window drawn and animated as usual but out of sight (left of every screen, transparent).
+            // «offscreen opaque»: drawn whole, for pictures by window id (its number in <dir>/winid).
+            app.main.window?.alphaValue = w.count > 1 && w[1] == "opaque" ? 1 : 0
+            app.main.window?.setFrameOrigin(NSPoint(x: -6000, y: 200))
+            if let n = app.main.window?.windowNumber { try? "\(n)".write(toFile: scriptDir + "/winid", atomically: true, encoding: .utf8) }
         case "clickempty":
             app.main.list.clickedEmpty()
         case "open":

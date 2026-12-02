@@ -186,7 +186,7 @@ struct Row: Identifiable, Hashable {
 
     // MARK: the editor
 
-    /// Shows a note in the editor; the note left behind goes if it is empty and was never named (Library.leave).
+    /// Shows a note in the editor; the note left behind goes if it is empty (Library.leave).
     func show(_ note: Note) {
         if let o = open, o !== note {
             // An undo or redo that brings another note forward must not drop the note left behind mid-step: dropping

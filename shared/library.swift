@@ -121,11 +121,12 @@ import UIKit
         history.registerDeleted(gone)
     }
 
-    /// A note left empty that was never renamed goes, silently and with no undo step of its own, the last one too (as
-    /// Apple Notes drops an empty note: then there are simply no notes, and the first key makes one). Only a note made
-    /// or emptied here (madeHere). Its text steps stay: undoing one brings the note back.
+    /// A note left empty goes, silently and with no undo step of its own, renamed or not, pinned or not, the last one too
+    /// (as Apple Notes drops an empty note: then there are simply no notes, and the first key makes one; his word
+    /// 2026-12-02: «любую заметку… навсегда», after a renamed pinned note emptied with ⌘A ⌘X stayed). Only a note made
+    /// or emptied here (madeHere). Its text steps stay: undoing one brings the note back, with its name and pin.
     func leave(_ note: Note) {
-        guard contains(note), madeHere.contains(note.id), note.storage.length == 0, !note.renamed,
+        guard contains(note), madeHere.contains(note.id), note.storage.length == 0,
               !pastes.contains(where: { $0.note === note }) else { return }   // a paste is on its way into it
         remove([note])
         history.dropped(note)

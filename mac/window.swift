@@ -210,7 +210,7 @@ extension NSToolbarItem.Identifier {
 
     // MARK: opening notes
 
-    /// Shows a note; the one left, if it was left empty and never renamed, goes (Library.leave).
+    /// Shows a note; the one left, if it was left empty, goes (Library.leave).
     func open(_ note: Note, focus: Bool) {
         let old = current
         library.lastOpen = note.id
@@ -265,10 +265,11 @@ extension NSToolbarItem.Identifier {
     // MARK: commands
 
     @objc func newNote(_ sender: Any?) {
-        if let old = current, old.length == 0, !old.renamed, !library.pastes.contains(where: { $0.note === old }) {
-            // The note open is already a new, empty one: it stays the one written in when it is the only note; else it
-            // goes and the new one takes the next free name, last in the manual order.
-            if library.notes.count == 1 { focusEditor(); return }
+        if let old = current, old.length == 0, !library.pastes.contains(where: { $0.note === old }) {
+            // The note open is already a new, empty one: it stays the one written in when it is the only note and
+            // carries a default name; else (a named one too) it goes and the new one takes the next free name, last in
+            // the manual order.
+            if library.notes.count == 1, !old.renamed { focusEditor(); return }
             library.leave(old)
         }
         let n = library.newNote()

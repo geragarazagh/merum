@@ -17,8 +17,7 @@ final class Note: @unchecked Sendable {
     var modified: Date
     /// Place in the manual order: smaller comes first. A Double, so a move changes only the moved notes.
     var position: Double
-    /// The person gave it a name; a note that was never renamed carries a default name and may be dropped when left
-    /// empty (Library.leave).
+    /// The person gave it a name; a note that was never renamed carries a default name.
     var renamed: Bool
     /// Pinned notes stand apart above the others, as in Apple Notes.
     var pinned: Bool

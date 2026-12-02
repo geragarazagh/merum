@@ -169,8 +169,11 @@ func testOrdinal() {
         l4.leave(q)
         eq(l4.notes.count, 0, "the last note too: then there are no notes"); eq(l4.lastOpen, nil)
         let q2 = l4.ensureNote(); eq(q2.title, "First Note", "the first key makes one")
+        // Renamed or pinned, an empty note goes all the same (his word 2026-12-02).
         let r = l4.newNote(); l4.rename(r, to: "Named")
-        l4.leave(r); check(l4.contains(r), "renamed stays")
+        l4.leave(r); check(!l4.contains(r), "renamed and empty: goes")
+        let rp = l4.newNote(); l4.rename(rp, to: "Pinned and named"); l4.pin([rp], true)
+        l4.leave(rp); check(!l4.contains(rp), "renamed, pinned and empty: goes")
         edit(l4, q2, NSRange(location: 0, length: 0), " ")
         l4.leave(q2); check(l4.contains(q2), "not empty stays")
         // A note from elsewhere (disk, iCloud): stays when left empty untouched; goes once emptied here.
@@ -406,6 +409,35 @@ func testOrdinal() {
         eq(um.undoActionName, "Typing", "the gone note's «New Note» left the stack: the menu names what ⌘Z does")
         um.undo()
         eq(b.text, "", "⌘Z went past the gone note's creation to B's typing")
+    }
+
+    group("History: a renamed pinned note emptied with ⌘A ⌘X goes when left; ⌘Z brings it back named and pinned") {
+        let lib = Library(); let um = lib.history.undoManager
+        let a = lib.newNote(); endEvent()
+        typeAtEnd(lib, a, "stay")
+        let b = lib.newNote(); endEvent()
+        lib.rename(b, to: "ededfedf"); endEvent()
+        lib.pin([b], true); endEvent()
+        typeAtEnd(lib, b, "text")
+        lib.history.breakTyping()
+        edit(lib, b, NSRange(location: 0, length: 4), "", .cut); endEvent()
+        lib.lastOpen = b.id
+        lib.leave(b)
+        check(!lib.contains(b), "dropped"); eq(lib.notes.map(\.title), ["First Note"])
+        eq(lib.lastOpen, a.id, "the open note moves to the one left")
+        eq(um.undoActionName, "Cut", "leaving is not an undo step")
+        um.undo()
+        check(lib.contains(b), "back"); eq(b.text, "text"); eq(b.title, "ededfedf"); check(b.renamed && b.pinned)
+        eq(lib.notes.first?.id, b.id, "pinned: on top again")
+        // Undo on past the cut: its typing, then A's typing and New Note. B's own steps (New Note, rename, pin) went
+        // with it when it was left, so B stays, empty, as the gone note's steps did before (the menu stays true).
+        var guardSteps = 0
+        while um.canUndo && guardSteps < 50 { um.undo(); guardSteps += 1 }
+        check(guardSteps < 50, "the undo stack ends")
+        eq(lib.notes.map(\.title), ["ededfedf"], "A undone; B's own steps had gone"); eq(b.text, "")
+        while um.canRedo && guardSteps < 100 { um.redo(); guardSteps += 1 }
+        check(lib.contains(a) && lib.contains(b), "all redone")
+        eq(b.text, "", "redo ends with the cut"); eq(a.text, "stay")
     }
 
     group("History: delete several notes, undo, rename, move") {
