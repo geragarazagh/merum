@@ -528,8 +528,8 @@ final class NoteTextView: NSTextView {
     override func pasteAsPlainText(_ sender: Any?) { paste(sender) }
     override func pasteAsRichText(_ sender: Any?) { paste(sender) }
 
-    // Copy and Cut put the selection on the clipboard as plain text (several selected ranges joined by line breaks),
-    // on the clipboard Clipboard.board names.
+    // Copy and Cut put the selection on the clipboard as plain text (several selected ranges joined by line breaks, as
+    // NSTextView's own copy joins them in a laid-out view: measured 2026-12-02), on the clipboard Clipboard.board names.
     override func copy(_ sender: Any?) {
         guard selectedRange().length > 0 || selectedRanges.count > 1 else { return }
         let s = string as NSString

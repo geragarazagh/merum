@@ -2,6 +2,7 @@
 // timings and memory on bench/war-and-peace.txt and bench/ten-million.txt).
 // Each group prints one line; a failure prints its line number and what differed, and the run exits 1.
 import AppKit
+import PDFKit
 import CloudKit
 import Darwin
 import Network
@@ -1477,6 +1478,129 @@ func card(_ text: String, points: CGFloat = 26) -> CGImage {
     }
 }
 
+// MARK: Line breaks
+
+/// Every kind of break a text can carry: LF, CR LF, CR, U+2028, U+2029, NEL, vertical tab, form feed.
+let allBreaks = "LF\nCRLF\r\nCR\rLS\u{2028}PS\u{2029}NEL\u{85}VT\u{0B}FF\u{0C}end"
+
+/// What a plain text view of the system's keeps from a pasteboard (TextEdit in plain-text mode): the reference.
+@MainActor func systemPlainPaste(_ pb: NSPasteboard) -> String? {
+    let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+    tv.isRichText = false
+    tv.importsGraphics = false
+    return tv.readSelection(from: pb) ? tv.string : nil
+}
+
+/// Line breaks must behave as in Apple's own apps: Merum keeps what the system's text system keeps, invents none and
+/// loses none (the owner's rule, 2026-12-02). The reference is a plain NSTextView reading the same pasteboard.
+@MainActor func testLineBreaks() async {
+    await agroup("Line breaks: paste keeps what a system text view keeps; store and sync keep every break") {
+        _ = NSApplication.shared
+        let pb = NSPasteboard(name: NSPasteboard.Name("merum-test-\(UUID().uuidString)"))
+        @MainActor func same(_ what: String, line: Int = #line) {
+            guard case .text(let got)? = Paste.content(of: pb) else { check(false, "\(what): no text", line: line); return }
+            eq(got, systemPlainPaste(pb) ?? "<refused>", what, line: line)
+        }
+        // Plain text with each kind of break, alone and all together.
+        for b in ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}", "\u{85}", "\u{0B}", "\u{0C}"] {
+            pb.clearContents(); pb.setString("a\(b)b", forType: .string)
+            eq(Paste.content(of: pb), .text("a\(b)b"), "kept as it came")
+            same("plain \(b.unicodeScalars.map { String($0.value, radix: 16) })")
+        }
+        pb.clearContents(); pb.setString(allBreaks, forType: .string); same("all breaks")
+        eq(Paste.content(of: pb), .text(allBreaks))
+        // Several text items: AppKit's own string of the pasteboard (one per line), as TextEdit pastes them.
+        pb.clearContents()
+        pb.writeObjects(["one", "two\n", "three"].map { t -> NSPasteboardItem in let i = NSPasteboardItem(); i.setString(t, forType: .string); return i })
+        same("several items")
+        // A web page copied in Safari: the browser's own plain text beside HTML, RTF and a web archive; the plain text wins.
+        let page = "<p>First para, a long line a browser wraps softly.</p><p>Second<br>after br</p><div>d1</div><div>d2</div><ul><li>i1</li><li>i2</li></ul>"
+        let safariPlain = "First para, a long line a browser wraps softly.\n\nSecond\nafter br\n\nd1\nd2\ni1\ni2"
+        let pageRTF = try! NSAttributedString(data: Data("<p>First</p>".utf8), options: [.documentType: NSAttributedString.DocumentType.html], documentAttributes: nil)
+        pb.clearContents()
+        pb.setString(safariPlain, forType: .string)
+        pb.setData(Data(page.utf8), forType: .html)
+        pb.setData(pageRTF.rtf(from: NSRange(location: 0, length: pageRTF.length))!, forType: .rtf)
+        same("Safari: plain + HTML + RTF")
+        eq(Paste.content(of: pb), .text(safariPlain))
+        // Telegram Desktop (Qt): UTF-8 plain text beside Mac Roman text with CR and its own field types.
+        pb.clearContents()
+        pb.setString("line1\nline2\n\nline4", forType: .string)
+        pb.setData(Data("line1\rline2\r\rline4".utf8), forType: NSPasteboard.PasteboardType("com.apple.traditional-mac-plain-text"))
+        pb.setData(Data("line1\nline2\n\nline4".utf8), forType: NSPasteboard.PasteboardType("application/x-td-field-text"))
+        same("Telegram Desktop"); eq(Paste.content(of: pb), .text("line1\nline2\n\nline4"))
+        // TextEdit or Notes (rich): RTF beside the plain string; the plain string keeps CR LF and U+2028 as they were.
+        let rich = NSAttributedString(string: "Para one\nPara two\u{2028}soft line\r\nCRLF line\u{2029}after PS",
+                                      attributes: [.font: NSFont.systemFont(ofSize: 13)])
+        let rtf = rich.rtf(from: NSRange(location: 0, length: rich.length))!
+        pb.clearContents(); pb.setData(rtf, forType: .rtf); pb.setString(rich.string, forType: .string)
+        same("RTF + plain"); eq(Paste.content(of: pb), .text(rich.string))
+        // RTF alone: the text the system's RTF reader makes of it (the pasteboard and the text view read it the same).
+        pb.clearContents(); pb.setData(rtf, forType: .rtf); same("RTF only")
+        // A PDF: PDFKit's text, a break at every line end as PDFKit (Preview, Notes) has it; nothing joined.
+        let pv = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 400))
+        pv.string = "A long paragraph that wraps over several lines in the PDF because the page is narrow.\nSecond paragraph."
+        let pdfData = pv.dataWithPDF(inside: pv.bounds)
+        let doc = PDFDocument(data: pdfData)!
+        let pdfKit = doc.selectionForEntireDocument!.string!
+        check(pdfKit.components(separatedBy: "\n").count > 2, "PDFKit breaks the wrapped lines: \(pdfKit)")
+        pb.clearContents(); pb.setString(pdfKit, forType: .string); same("PDFView copy")
+        pb.clearContents(); pb.setData(pdfData, forType: .pdf)
+        eq(Paste.content(of: pb), .text(doc.string!), "a PDF's own text, PDFKit's breaks")
+
+        // Copy of several selected ranges: NSTextView's own copy in a laid-out view joins them by line breaks, and
+        // NoteTextView.copy (mac/editor.swift) does the same; checked here so a change in AppKit shows up.
+        do {
+            let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 200)); tv.isRichText = false
+            tv.string = "alpha beta gamma"
+            tv.layoutManager!.ensureLayout(for: tv.textContainer!)
+            tv.selectedRanges = [NSValue(range: NSRange(location: 0, length: 5)), NSValue(range: NSRange(location: 11, length: 5))]
+            pb.clearContents(); check(tv.writeSelection(to: pb, types: tv.writablePasteboardTypes), "AppKit wrote the selection")
+            eq(pb.string(forType: .string), "alpha\ngamma", "AppKit's join of several ranges")
+        }
+
+        // The store keeps every break byte for byte, through a save and a load.
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let id: UUID
+        do {
+            let lib = Library(store: Store(dir: dir))
+            let n = lib.newNote(); id = n.id
+            edit(lib, n, NSRange(location: 0, length: 0), allBreaks, .paste)
+            lib.flush()
+        }
+        let onDisk = try! Data(contentsOf: dir.appendingPathComponent("Notes/\(id.uuidString).txt"))
+        eq(onDisk, Data(allBreaks.utf8), "UTF-8 on disk, nothing normalised")
+        eq(Library(store: Store(dir: dir)).note(id: id)?.text, allBreaks, "loaded back")
+        eq(Store.decode(Store.utf8(allBreaks as NSString)) as String, allBreaks)
+        // A CloudKit record: the text as a String field, archived and read back as CloudKit's client does.
+        let rec = CKRecord(recordType: "Note", recordID: CKRecord.ID(recordName: id.uuidString))
+        rec["text"] = allBreaks as NSString
+        rec["title"] = "T" as NSString
+        let archived = try! NSKeyedArchiver.archivedData(withRootObject: rec, requiringSecureCoding: true)
+        let back = try! NSKeyedUnarchiver.unarchivedObject(ofClass: CKRecord.self, from: archived)!
+        eq(CloudKitDatabase.note(back)?.text as String?, allBreaks, "record field")
+        // A big text goes as a file (UTF-8, read with Store.decode).
+        let asset = FileManager.default.temporaryDirectory.appendingPathComponent("merum-test-\(UUID().uuidString).txt")
+        try! Store.utf8(allBreaks as NSString).write(to: asset)
+        defer { try? FileManager.default.removeItem(at: asset) }
+        rec["text"] = "" as NSString; rec["textAsset"] = CKAsset(fileURL: asset)
+        eq(CloudKitDatabase.note(rec)?.text as String?, allBreaks, "record asset")
+        // Two devices: typed on one, the same characters on the other; an edit on each merges without touching a break.
+        let server = FakeServer()
+        let a = Device(server), b = Device(server)
+        let na = a.lib.newNote()
+        edit(a.lib, na, NSRange(location: 0, length: 0), allBreaks)
+        await settle([a, b])
+        eq(b.lib.notes.first?.text, allBreaks, "synced")
+        let nb = b.lib.notes[0]
+        edit(a.lib, na, NSRange(location: 0, length: 0), "A\r\n")
+        edit(b.lib, nb, NSRange(location: nb.length, length: 0), "\u{2028}B")
+        await settle([a, b])
+        eq(na.text, "A\r\n" + allBreaks + "\u{2028}B", "merged on A"); eq(nb.text, na.text, "merged on B")
+    }
+}
+
 // MARK: Facts and a paste that waits
 
 /// The counter as it stood in mac/facts.swift before it moved here, to prove the shared one counts the same.
@@ -1753,6 +1877,7 @@ func oldFacts(_ s: String) -> (Int, Int, Int) {
         testStore()
         await testSync()
         await testPaste()
+        await testLineBreaks()
         await testFacts()
     }
     print(failures == 0 ? "All \(checks) checks passed." : "\(failures) of \(checks) checks failed.")

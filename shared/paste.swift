@@ -158,7 +158,10 @@ enum Paste {
     private static func read(_ pb: UIPasteboard) -> Content? {
         // Files: items whose URL is a file.
         if pb.hasURLs, let urls = pb.urls, !urls.isEmpty, urls.allSatisfy(\.isFileURL) { return .text(paths(urls)) }
-        if pb.hasStrings, let s = pb.strings, !s.isEmpty { return .text(s.joined(separator: "\n")) }
+        // Several text items go in side by side, as UITextView pastes them: no break between them (measured 2026-12-02,
+        // iOS 27.2: ["one", "two"] pastes as «onetwo»; until then joined here by line breaks, a break iOS never makes).
+        // Rich items (HTML, RTF) come as the plain strings the pasteboard itself makes of them.
+        if pb.hasStrings, let s = pb.strings, !s.isEmpty { return .text(s.joined()) }
         for item in pb.items {
             for (type, value) in item {
                 if let d = value as? Data, [UTType.rtfd, .rtf, .html, .webArchive].contains(where: { UTType(type)?.conforms(to: $0) == true }),

@@ -74,7 +74,14 @@ One `Library` object per process owns everything; the UI only reads it and calls
 - `Paste`: everything put into a note becomes text. Files (copied, dragged) become their full paths, one per line.
   A picture with no file behind it (a screenshot straight to the clipboard) becomes its text, recognised by Apple's
   Vision on the device in every language Vision offers, detected automatically. Rich text becomes its plain string.
-  Never «nothing».
+  Never «nothing». Line breaks are the system's (the owner's rule, 2026-12-02): a paste keeps exactly what a plain
+  NSTextView / UITextView keeps from the same pasteboard (CR LF, CR, U+2028, U+2029, NEL kept as they came; several
+  text items one per line on the Mac, side by side on the iPhone, as AppKit and UIKit join them; a PDF's break at every
+  line end as PDFKit gives it), nothing joins or splits lines, and store and sync keep every break byte for byte
+  (tests/main.swift «Line breaks», ios/tests/PasteTests.swift). One known difference: HTML with no plain text beside
+  it (rare: browsers, Telegram, Notes and TextEdit all write plain text too) goes through HTMLText on the Mac, which
+  ends without the trailing break and writes «• » for list items where AppKit's WebKit import gives a trailing
+  «\n» and «\t•\t»; on the iPhone the pasteboard itself converts it.
 
 ### The core's API as built (main thread unless said; kept true by whoever changes shared/)
 

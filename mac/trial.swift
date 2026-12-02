@@ -18,6 +18,7 @@
 //   rename <file>, fieldpaste search|rename|find <file>, selectall [n], savename, jump start|middle|end   (timed)
 //   edits <n> <seed>, dirs <file>                       random typed edits; paragraph directions as JSON
 //   select <location> <length|end>                      a selection in the open note
+//   selectranges <loc>,<len> …, clipread                 several selected ranges; the whole clipboard and its types
 //   minimum                                             the window's measured minimum and the time one measure takes
 //   customize                                           Customize Toolbar… opened and closed; is the search still the bar's
 //   bar <id,id,…>, barsweep <random> <seed> [from] [n]   the toolbar's items set; every bar the sheet allows, its minimum checked
@@ -648,6 +649,18 @@ import Carbon.HIToolbox
             }
             win.layoutIfNeeded(); win.displayIfNeeded(); CATransaction.flush()
             record(["fieldpasteEsc": w[1], "ms": (CACurrentMediaTime() - t1) * 1000, "title": String(win.title.prefix(40))])
+        case "clipread":
+            // clipread: the whole clipboard as plain text (the string AppKit gives, every item's) and its types
+            record(["clip": Clipboard.board.string(forType: .string) ?? "", "types": (Clipboard.board.types ?? []).map(\.rawValue),
+                    "items": Clipboard.board.pasteboardItems?.count ?? 0])
+        case "selectranges":
+            // selectranges <loc>,<len> <loc>,<len>…: several selected ranges in the open note, as ⌘-drag leaves them
+            guard let t = app.main.editor.textView else { return }
+            t.selectedRanges = w.dropFirst().map { p -> NSValue in
+                let v = p.split(separator: ",").compactMap { Int($0) }
+                return NSValue(range: NSRange(location: v[0], length: v[1]))
+            }
+            record(["selectranges": t.selectedRanges.map { NSStringFromRange($0.rangeValue) }])
         case "select":
             // select <location> <length|end>: a selection put in the open note, as a drag or ⇧ keys leave it
             guard let t = app.main.editor.textView else { return }
