@@ -13,7 +13,7 @@ struct RootView: View {
                 .navigationDestination(for: Route.self) { _ in EditorScreen() }
         }
         .onChange(of: model.path) { old, new in
-            if new.isEmpty { model.listBarShown = true }
+            if new.isEmpty { model.showListBar() }
             if new.isEmpty, !old.isEmpty { model.leftEditor() }
         }
         .background {
@@ -57,7 +57,7 @@ struct ListScreen: View {
         .animation(.default, value: model.rows)
         .navigationTitle(model.selecting ? selectedTitle : "Notes")
         .navigationSubtitle(model.selecting ? "" : (model.rows.isEmpty ? "No Notes" : model.rows.count == 1 ? "1 Note" : "\(model.rows.count) Notes"))
-        .searchable(text: $model.query)
+        .modifier(ListSearch(shown: model.listBarShown, query: $model.query))
         .navigationBarTitleDisplayMode(model.selecting ? .inline : .large)
         .toolbar { toolbar }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -109,6 +109,18 @@ struct ListScreen: View {
             }
         }
         .onMove(perform: model.sort == .manual && model.found == nil ? { model.move(pinned: pinned, from: $0, to: $1) } : nil)
+    }
+
+    /// The search field comes with the bottom bar, never before it. Without the bar's search item iOS puts the field
+    /// in the navigation bar under the large title, and on iOS 26.0 a Back into that list (or the field moving from
+    /// there to the bar mid-pop) kept the List and its bars re-laying each other out for ever: the app froze at 100 %
+    /// CPU (LaunchTests.testLaunchBackOpen; gone with the title inline or the field in the bar, 2026-12-02).
+    private struct ListSearch: ViewModifier {
+        let shown: Bool
+        @Binding var query: String
+        func body(content: Content) -> some View {
+            if shown { content.searchable(text: $query) } else { content }
+        }
     }
 
     private var selectedTitle: String { "\(model.selection.count) selected" }   // Notes' own words: «%@ selected»

@@ -32,7 +32,11 @@ struct Row: Identifiable, Hashable {
     var selection = Set<UUID>()
     private(set) var keyboardUp = false
     /// The list's bottom bar: off from launch until the list is first in front or a second has passed (ListScreen).
-    var listBarShown = false
+    private(set) var listBarShown = false
+    /// Writes it only when it changes: Observation notifies on every write, the same value too, and ListScreen's
+    /// toolbar and search were rebuilt for nothing; the launch's one-second timer landing in a pop to the list was one
+    /// way into the iOS 26.0 freeze (ListScreen.ListSearch).
+    func showListBar() { if !listBarShown { listBarShown = true } }
     /// Counts text fields and views ending their editing (the rename field, a note): the list's undo responder takes
     /// over then.
     private(set) var editingEnded = 0
@@ -61,7 +65,7 @@ struct Row: Identifiable, Hashable {
         // Opens straight on the last note open, always.
         if let id = library.lastOpen, let n = library.note(id: id) { open = n } else { draft = makeDraft() }
         path = [.editor]
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.listBarShown = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showListBar() }
         editors.focusNext = true
         if let c = current {
             editors.openAtEnd(c)
