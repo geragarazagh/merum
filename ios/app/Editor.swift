@@ -531,6 +531,28 @@ final class EditorDock: UIView {
         return true
     }
 
+    /// The edit menu holds only the plain edit commands: Cut, Copy, Paste, Select, Select All (his word 2026-12-05).
+    /// Writing Tools, AutoFill, Look Up, Translate, Search Web, Share, Format and the rest are dropped.
+    func textView(_ tv: UITextView, editMenuForTextInRanges ranges: [NSValue], suggestedActions: [UIMenuElement]) -> UIMenu? {
+        UIMenu(children: Self.plainEdit(suggestedActions))
+    }
+
+    private static let plainActions: Set<Selector> = [
+        #selector(UIResponderStandardEditActions.cut(_:)), #selector(UIResponderStandardEditActions.copy(_:)),
+        #selector(UIResponderStandardEditActions.paste(_:)), #selector(UIResponderStandardEditActions.select(_:)),
+        #selector(UIResponderStandardEditActions.selectAll(_:))]
+
+    static func plainEdit(_ elements: [UIMenuElement]) -> [UIMenuElement] {
+        elements.flatMap { e -> [UIMenuElement] in
+            if let c = e as? UICommand { return plainActions.contains(c.action) ? [c] : [] }
+            if let m = e as? UIMenu {
+                let kept = plainEdit(m.children)
+                return kept.isEmpty ? [] : [m.replacingChildren(kept)]
+            }
+            return []   // UIActions: Writing Tools, Translate, Share and the like
+        }
+    }
+
     /// The selection change an edit makes by itself does not end the typing run; the person's own move does.
     private func holdSelection() {
         editing = true
@@ -671,6 +693,7 @@ final class NoteTextView: UITextView {
         super.init(frame: frame, textContainer: textContainer)
         dataDetectorTypes = []
         allowsEditingTextAttributes = false
+        writingToolsBehavior = .none   // his word 2026-12-05: no Writing Tools in a plain-text notepad (editMenu in Editors)
         traitOverrides.typesettingLanguage = Locale.Language(identifier: "en")
         backgroundColor = .systemBackground
         alwaysBounceVertical = true

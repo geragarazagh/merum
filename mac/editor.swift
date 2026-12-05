@@ -43,6 +43,11 @@ import AppKit
         text.isAutomaticLinkDetectionEnabled = false
         text.isAutomaticDataDetectionEnabled = false
         text.displaysLinkToolTips = false
+        if #available(macOS 15.0, *) {
+            // His word 2026-12-05: no Writing Tools in a plain-text notepad; also avoids AppKit laying out huge
+            // selections on every selection change to place the Writing Tools button.
+            text.writingToolsBehavior = .none
+        }
         text.allowsUndo = false
         text.usesFindBar = true
         text.isIncrementalSearchingEnabled = true
@@ -451,6 +456,29 @@ private struct Parked {
         library.history.breakTyping()
     }
 
+    /// The context menu holds only the plain edit commands: Cut, Copy, Paste, Select All (his word 2026-12-05).
+    /// Writing Tools, AutoFill, Look Up, Translate, Search With Google, Share, Services and the rest are dropped.
+    func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+        Self.plainContextMenu(for: view)
+    }
+
+    static func plainContextMenu(for target: AnyObject?) -> NSMenu {
+        let m = NSMenu()
+        m.allowsContextMenuPlugIns = false
+        if #available(macOS 15.2, *) { m.automaticallyInsertsWritingToolsItems = false }
+        for (title, action) in [
+            ("Cut", #selector(NSText.cut(_:))),
+            ("Copy", #selector(NSText.copy(_:))),
+            ("Paste", #selector(NSText.paste(_:))),
+            ("Select All", #selector(NSText.selectAll(_:))),
+        ] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = target
+            m.addItem(item)
+        }
+        return m
+    }
+
     // Edit > Spelling and Grammar: the person's choice is kept for every note and the next launch.
     func textView(_ textView: NSTextView, willCheckTextIn range: NSRange, options: [NSSpellChecker.OptionKey: Any] = [:],
                   types checkingTypes: UnsafeMutablePointer<NSTextCheckingTypes>) -> [NSSpellChecker.OptionKey: Any] {
@@ -557,21 +585,6 @@ final class NoteTextView: NSTextView {
     override var acceptableDragTypes: [NSPasteboard.PasteboardType] { Self.readable }
     static let readable: [NSPasteboard.PasteboardType] = [.fileURL, .URL, .string, .rtfd, .rtf, .html, .pdf, .png, .tiff,
         .init("public.jpeg"), .init("public.heic"), .init("com.apple.webarchive"), .color, .init("public.utf8-plain-text")]
-
-    /// Writing Tools place their button by the selection's rectangle, measured on every change of the selection: ⌘A in a
-    /// big note had the layout manager make every glyph of the text first (2-3 s for 3.9 M characters of mixed scripts in
-    /// a test machine, every font fallback looked up, then 0.2 s on each ⌘A). With more than 100,000 characters selected
-    /// (about forty pages, more than Writing Tools rewrite well; Apple publishes no limit) they stay out of it; a smaller
-    /// selection has them back.
-    static let writingToolsLimit = 100_000
-    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
-        if #available(macOS 15.0, *) {
-            let selected = ranges.reduce(0) { $0 + $1.rangeValue.length }
-            let behavior: NSWritingToolsBehavior = selected > Self.writingToolsLimit ? .none : .default
-            if writingToolsBehavior != behavior { writingToolsBehavior = behavior }
-        }
-        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
-    }
 
     /// The range an edit of the person's replaces: the selection. NSTextView's own asks the storage for one attribute over
     /// the whole selection (longestEffectiveRange) to widen it, and that makes the storage fix the fonts of every
