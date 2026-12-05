@@ -65,6 +65,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let app = Merum.shared
         let w = HistoryWindow(windowScene: ws)
         w.proxy.history = app.library.history.undoManager
+        w.watchAppearance()
         w.rootViewController = UIHostingController(rootView: RootView().environment(app.model))
         w.makeKeyAndVisible()
         window = w
@@ -94,4 +95,36 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 final class HistoryWindow: UIWindow {
     let proxy = ForwardingUndoManager()
     override var undoManager: UndoManager? { proxy }
+
+    // The app switcher's card must be in one appearance. Behind, iOS turns the window to the other appearance for its
+    // second picture and turns it back; SwiftUI then reads the old one again but does not redraw (iOS 27.2: the list's
+    // rows, the search field and New Note kept the light colours over the dark background). A later picture, taken
+    // while the app is still behind (a refresh, as after a silent push), showed that mix on the card, 2026-12-05.
+    // So once the turning is over every view is laid out again, which makes SwiftUI draw. The wait: on the next turn
+    // of the run loop the glass buttons still came out with a rim the real picture has not; after 0.3 s the next
+    // picture matched pixel for pixel. The background task keeps the app running until then.
+    private var redrawPending = false
+    func watchAppearance() {
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (w: HistoryWindow, _: UITraitCollection) in
+            w.redrawInBackground()
+        }
+    }
+    private func redrawInBackground() {
+        let app = UIApplication.shared
+        guard !redrawPending, app.applicationState == .background else { return }
+        redrawPending = true
+        let task = app.beginBackgroundTask()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            if let self {
+                self.redrawPending = false
+                self.layOutAll(self)
+                self.layoutIfNeeded()
+            }
+            app.endBackgroundTask(task)
+        }
+    }
+    private func layOutAll(_ view: UIView) {
+        view.setNeedsLayout()
+        view.subviews.forEach(layOutAll)
+    }
 }
