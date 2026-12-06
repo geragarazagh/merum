@@ -286,19 +286,20 @@ import UIKit
         remove([note])
     }
 
-    /// Title, dates, position or renamed from another device.
-    func updateRemote(_ note: Note, title: String?, renamed: Bool?, created: Date?, modified: Date?, position: Double?,
-                      pinned: Bool? = nil) {
-        var titleMoved = false, listMoved = false
-        if let pinned, pinned != note.pinned { note.pinned = pinned; listMoved = true }
-        if let title, title != note.title { note.title = title; titleMoved = true }
-        if let renamed { note.renamed = renamed }
-        if let created, created != note.created { note.created = created; listMoved = sort == .created }
-        if let modified, modified != note.modified { note.modified = modified; listMoved = listMoved || sort == .edited }
-        if let position, position != note.position { note.position = position; listMoved = listMoved || sort == .manual }
-        store?.noteMetaChanged(note.id)
+    /// Title, dates, position or renamed from another device. Returns whether anything changed.
+    @discardableResult func updateRemote(_ note: Note, title: String?, renamed: Bool?, created: Date?, modified: Date?,
+                                         position: Double?, pinned: Bool? = nil) -> Bool {
+        var changed = false, titleMoved = false, listMoved = false
+        if let pinned, pinned != note.pinned { note.pinned = pinned; changed = true; listMoved = true }
+        if let title, title != note.title { note.title = title; changed = true; titleMoved = true }
+        if let renamed, renamed != note.renamed { note.renamed = renamed; changed = true }
+        if let created, created != note.created { note.created = created; changed = true; listMoved = sort == .created }
+        if let modified, modified != note.modified { note.modified = modified; changed = true; listMoved = listMoved || sort == .edited }
+        if let position, position != note.position { note.position = position; changed = true; listMoved = listMoved || sort == .manual }
+        if changed { store?.noteMetaChanged(note.id) }
         if titleMoved { post(.title(note)); listMoved = listMoved || sort == .title }
         if listMoved { resort(); post(.list) }
+        return changed
     }
 
     /// Sort settings and text size from another device.

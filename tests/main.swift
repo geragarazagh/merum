@@ -1364,6 +1364,52 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         eq(a2.lib.note(id: id)?.text, "ONE\ntwo\nTHREE\n", "merged with the base kept on disk")
         eq(nb.text, "ONE\ntwo\nTHREE\n")
     }
+
+    await agroup("Sync: background push awaits fetch, flushes disk, and reports outcome") {
+        let server = FakeServer()
+        let dir = tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let a = Device(server)
+        let b = Device(server, dir: dir)
+        await settle([a, b])
+
+        // Non-matching push payload returns noData immediately.
+        let ignored = await b.sync.handlePushAndWait(["aps": ["content-available": 1]])
+        eq(ignored, .noData, "non-zone push is ignored")
+
+        // New note on A: B's fetchForPush pulls it, flushes it to disk, and reports newData.
+        let n = a.lib.newNote(); edit(a.lib, n, NSRange(location: 0, length: 0), "pushed from Mac")
+        await a.run()
+        let gotNew = await b.sync.fetchForPush()
+        eq(gotNew, .newData, "new note reports newData")
+        eq(b.lib.note(id: n.id)?.text, "pushed from Mac", "note present before handler returns")
+        let reloaded = Library(store: Store(dir: dir))
+        eq(reloaded.note(id: n.id)?.text, "pushed from Mac", "note flushed to disk before suspend")
+
+        // Second push with nothing new reports noData.
+        let gotNone = await b.sync.fetchForPush()
+        eq(gotNone, .noData, "repeat push with no changes reports noData")
+
+        // Edit on A while B fails: reports failed.
+        edit(a.lib, n, NSRange(location: 0, length: 0), "again ")
+        await a.run()
+        server.failFetch.append(.retryAfter(5))
+        let gotFail = await b.sync.fetchForPush()
+        eq(gotFail, .failed, "fetch error reports failed")
+
+        // Next push recovers and delivers the edit.
+        let gotRecovered = await b.sync.fetchForPush()
+        eq(gotRecovered, .newData, "recovery push reports newData")
+        eq(b.lib.note(id: n.id)?.text, "again pushed from Mac")
+
+        // Push arriving while a run is already in flight waits for the queued re-fetch.
+        let n2 = a.lib.newNote(); edit(a.lib, n2, NSRange(location: 0, length: 0), "while running")
+        await a.run()
+        let inFlight = Task { @MainActor in await b.sync.run() }
+        let concurrent = await b.sync.fetchForPush()
+        await inFlight.value
+        eq(concurrent, .newData, "push during active run waits for re-fetch")
+        eq(b.lib.note(id: n2.id)?.text, "while running")
+    }
 }
 
 

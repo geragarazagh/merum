@@ -89,6 +89,12 @@ protocol CloudDatabase: AnyObject {
     func modify(save: [CloudNote], delete: [UUID]) async throws -> (saved: [UUID: SaveOutcome], deleted: [UUID: CloudError?])
 }
 
+enum PushOutcome: Equatable {
+    case newData
+    case noData
+    case failed
+}
+
 // MARK: the engine
 
 @MainActor final class Sync: SyncPersisting {
@@ -121,6 +127,8 @@ protocol CloudDatabase: AnyObject {
     private var running = false
     private var again = false
     private var fetchWanted = true
+    private var remoteChanges = 0
+    private var waiters: [CheckedContinuation<CloudError?, Never>] = []
     private var timer: Task<Void, Never>?
     private var timerDue: Date?
     private var backoff: Double = 0
@@ -189,11 +197,42 @@ protocol CloudDatabase: AnyObject {
     var pollInterval: Double = 15
     private var poll: Task<Void, Never>?
 
+    private func isOurPush(_ userInfo: [AnyHashable: Any]) -> Bool {
+        guard let n = CKNotification(fromRemoteNotificationDictionary: userInfo) else { return false }
+        return n.subscriptionID == CloudKitDatabase.subscriptionID
+    }
+
     /// A remote notification; true when it was this zone's and a fetch started.
     @discardableResult func handlePush(_ userInfo: [AnyHashable: Any]) -> Bool {
-        guard let n = CKNotification(fromRemoteNotificationDictionary: userInfo), n.subscriptionID == CloudKitDatabase.subscriptionID else { return false }
+        guard isOurPush(userInfo) else { return false }
         kick(fetch: true)
         return true
+    }
+
+    /// A remote notification that must finish before the caller returns (iOS background fetch): runs the fetch,
+    /// flushes the new state to disk, and reports whether any note changed.
+    func handlePushAndWait(_ userInfo: [AnyHashable: Any]) async -> PushOutcome {
+        guard isOurPush(userInfo) else { return .noData }
+        return await fetchForPush()
+    }
+
+    /// Runs a fetch to completion and flushes disk; if a run is already in flight, queues a fresh fetch and waits
+    /// until it finishes.
+    func fetchForPush() async -> PushOutcome {
+        guard started else { return .noData }
+        let before = remoteChanges
+        fetchWanted = true
+        let failure: CloudError?
+        if running {
+            again = true
+            failure = await withCheckedContinuation { waiters.append($0) }
+        } else {
+            timer?.cancel(); timer = nil; timerDue = nil
+            failure = await runPass()
+        }
+        library.flush()
+        if failure != nil && remoteChanges == before { return .failed }
+        return remoteChanges > before ? .newData : .noData
     }
 
     private func accountChanged() { paused = false; kick(fetch: true) }
@@ -277,7 +316,11 @@ protocol CloudDatabase: AnyObject {
     }
 
     func run() async {
-        guard !running else { again = true; return }
+        _ = await runPass()
+    }
+
+    private func runPass() async -> CloudError? {
+        guard !running else { again = true; return nil }
         running = true
         var failure: CloudError?
         repeat {
@@ -296,6 +339,10 @@ protocol CloudDatabase: AnyObject {
         running = false
         library.store?.syncChanged()
         onRunEnded?(failure)
+        let waiting = waiters
+        waiters = []
+        for w in waiting { w.resume(returning: failure) }
+        return failure
     }
 
     private func pass() async throws {
@@ -387,8 +434,10 @@ protocol CloudDatabase: AnyObject {
         if let n = library.note(id: r.id) {
             let fieldsDirty = dirtyFields.contains(r.id)
             if !fieldsDirty {
-                library.updateRemote(n, title: r.title, renamed: r.renamed, created: created, modified: nil, position: position,
-                                     pinned: r.pinned)
+                if library.updateRemote(n, title: r.title, renamed: r.renamed, created: created, modified: nil, position: position,
+                                        pinned: r.pinned) {
+                    remoteChanges += 1
+                }
             }
             let local = n.textSnapshot
             if local.isEqual(to: remote as String) {
@@ -396,14 +445,16 @@ protocol CloudDatabase: AnyObject {
                 clearText(r.id)
             } else if dirtyText.contains(r.id) {
                 guard let merged = await merge(n, base: bases[r.id], local: local, remote: remote) else { return }
-                library.applyRemote(n, text: merged, modified: nil)
+                if library.applyRemote(n, text: merged, modified: nil) { remoteChanges += 1 }
                 if merged.isEqual(to: remote as String) { clearText(r.id) }
                 else { bases[r.id] = remote; library.store?.baseChanged(r.id) }
             } else {
-                library.applyRemote(n, text: remote, modified: nil)
+                if library.applyRemote(n, text: remote, modified: nil) { remoteChanges += 1 }
             }
             if !fieldsDirty && !dirtyText.contains(r.id) {
-                library.updateRemote(n, title: nil, renamed: nil, created: nil, modified: modified, position: nil)
+                if library.updateRemote(n, title: nil, renamed: nil, created: nil, modified: modified, position: nil) {
+                    remoteChanges += 1
+                }
             }
         } else if deletes.contains(r.id) {
             // Deleted here and not yet sent. If another device changed it since this one last saw it, the change
@@ -411,8 +462,10 @@ protocol CloudDatabase: AnyObject {
             guard knownTag != nil, knownTag != r.tag else { return }
             deletes.remove(r.id)
             library.insertRemote(note(from: r, text: remote))
+            remoteChanges += 1
         } else {
             library.insertRemote(note(from: r, text: remote))
+            remoteChanges += 1
         }
     }
 
@@ -469,6 +522,7 @@ protocol CloudDatabase: AnyObject {
             schedule(after: delay)
         } else {
             library.removeRemote(n)
+            remoteChanges += 1
         }
     }
 

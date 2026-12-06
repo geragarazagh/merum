@@ -52,7 +52,11 @@ import UIKit
     #if MERUM_ICLOUD
     func application(_ application: UIApplication,
                      didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
-        Merum.shared.sync?.handlePush(userInfo) == true ? .newData : .noData
+        switch await Merum.shared.sync?.handlePushAndWait(userInfo) ?? .noData {
+        case .newData: return .newData
+        case .noData: return .noData
+        case .failed: return .failed
+        }
     }
     #endif
 }
