@@ -2,7 +2,7 @@
 name: merum
 description: "Lists, reads, and creates plain-text notes in Merum (a Mac and iPhone notes app synced through iCloud) via merum-cli. Use when reading a note the user keeps in Merum, saving text into a new Merum note, or customizing Merum."
 license: MIT
-compatibility: "macOS 13 or later (Apple Silicon) with Merum installed (/Applications/Merum.app)."
+compatibility: "Apple silicon Mac with Merum installed (/Applications/Merum.app)."
 ---
 
 # Merum
