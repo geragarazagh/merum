@@ -27,7 +27,7 @@ _ = MainActor.assumeIsolated { runCLI(args) }
 // One copy at a time: two would write the same store. A second one started from a terminal shows the first's window.
 if let me = Bundle.main.bundleIdentifier,
    NSRunningApplication.runningApplications(withBundleIdentifier: me).contains(where: { $0 != .current }) {
-    _ = CommandServer.send(.show)
+    _ = CommandServer.send(["show"])
     exit(0)
 }
 

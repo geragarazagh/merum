@@ -242,6 +242,12 @@ extension NSToolbarItem.Identifier {
         d.set(r.length, forKey: "caretLength")
     }
 
+    /// The notes list shows (View > Hide Sidebar, ⌃⌘S); merum-cli sidebar.
+    var sidebarShown: Bool {
+        get { !sidebar.isCollapsed }
+        set { if sidebar.isCollapsed == newValue { sidebar.animator().isCollapsed = !newValue } }
+    }
+
     // MARK: Keep on Top
 
     static var keepOnTop: Bool {

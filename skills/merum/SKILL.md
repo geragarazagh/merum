@@ -1,13 +1,13 @@
 ---
 name: merum
-description: "Lists, reads, and creates plain-text notes in Merum (a Mac and iPhone notes app synced through iCloud) via merum-cli. Use when reading a note the user keeps in Merum, saving text into a new Merum note, or customizing Merum."
+description: "Lists, reads, searches, creates, edits and deletes plain-text notes in Merum (a Mac and iPhone notes app synced through iCloud), and drives its window and settings, via merum-cli. Use when reading or searching the notes the user keeps in Merum, saving text into a note, changing or removing a note, or customizing Merum."
 license: MIT
 compatibility: "Apple silicon Mac with Merum installed (/Applications/Merum.app)."
 ---
 
 # Merum
 
-Reads and adds plain-text notes from the command line. Notes live in `~/Library/Application Support/Merum/` (`notes.json`, `Notes/<id>.txt`, UTF-8), synced through the user's iCloud.
+Everything the app does, from the command line. Notes live in `~/Library/Application Support/Merum/` (`notes.json`, `Notes/<id>.txt`, UTF-8), synced through the user's iCloud.
 
 ## Locate the CLI
 
@@ -18,34 +18,36 @@ merum-cli --help
 /Applications/Merum.app/Contents/MacOS/Merum --help
 ```
 
-If neither works, tell the user Merum is not installed and stop.
+If neither works, tell the user Merum is not installed and stop. `merum-cli --help` lists every command.
 
-## Common tasks
+## Notes
 
-1. **List the notes** in the app's order (number, name, characters):
-   ```sh
-   merum-cli list
-   merum-cli list --json
-   ```
-2. **Read a note** by its number in the list (from 1) or its name (exact, then any case):
-   ```sh
-   merum-cli cat 1
-   merum-cli cat "First Note"
-   ```
-3. **Make a new note** from standard input (default name such as «Third Note», or a name given); it goes last in the manual order and does not change what the user's window shows:
-   ```sh
-   pbpaste | merum-cli new
-   printf '%s' "$TEXT" | merum-cli new "Meeting"
-   ```
-4. **Status** (version, whether the app runs, notes folder, count, sort, text size):
-   ```sh
-   merum-cli status --json
-   ```
+A NOTE is its number in the list (from 1), its name (exact, then any case) or its id from `list --json`. Numbers follow the app's sort, so after a change that reorders the list, take numbers from a fresh `list` or use ids.
+
+```sh
+merum-cli list [--json]                 # number, name, characters, date edited, pinned
+merum-cli cat 1                         # the text exactly as stored
+merum-cli cat --all                     # every note, each under «==> name <==»
+merum-cli search "invoice" [--json]     # name or text, any case and accents; --json gives the matching lines
+pbpaste | merum-cli new ["Meeting"]     # a new note, last in the manual order; prints its name
+printf '%s' "$TEXT" | merum-cli write "Meeting"    # replaces the text
+printf '\n%s' "$MORE" | merum-cli append "Meeting"  # adds at the end
+merum-cli rename 2 "Shopping"   ·   merum-cli pin 2   ·   merum-cli unpin 2
+merum-cli move 3 1                      # manual sort only
+merum-cli delete 4                      # for good: there is no Trash
+merum-cli undo   ·   merum-cli redo     # the app's one history (prints «Undo Delete Note»…)
+merum-cli save 1 ~/Desktop              # «name.txt»; without a folder, Settings > Save To
+```
+
+## Window and settings
+
+`show`, `hide`, `toggle`, `open NOTE`; each setting prints its value without an argument and sets it with one: `sidebar on|off`, `shortcut opt+cmd+m`, `keep-on-top on|off`, `save-to ask|FOLDER`, `spelling on|off`, `grammar on|off`, `sort edited newest` (manual, edited, created, title; newest, oldest, ascending, descending), `text-size 125`; `login on|off`, `start`, `stop`, `update`. `status --json` prints all of it, the notes count and whether iCloud has every change (`synced`).
 
 ## Rules
 
-- Never edit the files in `~/Library/Application Support/Merum/` directly: while Merum runs it owns them, and sync would see half a change. `merum-cli` goes through the running app (unsaved typing included) and through the same core when it does not run.
-- There is no delete or edit command on purpose: changing or removing the user's notes is the user's own act in the app (⌘Z there undoes it).
+- Never edit the files in `~/Library/Application Support/Merum/` directly. Every change goes through `merum-cli`, which has the app make it (starting it in the background if it does not run): the app writes the store and sends the change to iCloud. A file changed behind its back is not known to sync as changed, and iCloud brings the old text or a deleted note back.
+- Deleting and replacing are the user's notes going away. Delete or overwrite only what the user asked for; `merum-cli undo` brings a step back while the app runs (quitting ends the history).
+- A note left empty vanishes when the window moves off it, as in the app.
 
 ## Rebuilding from source
 

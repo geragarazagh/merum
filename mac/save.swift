@@ -52,6 +52,13 @@ import UniformTypeIdentifiers
         }
     }
 
+    /// merum-cli save: into a folder, named as ⌘S names it; returns where it went.
+    static func write(_ note: Note, into dir: URL) throws -> URL {
+        let url = freeURL(in: dir, for: note.title)
+        try Store.utf8(note.textSnapshot).write(to: url, options: .atomic)
+        return url
+    }
+
     private static func write(_ text: NSString, to url: URL, window: NSWindow) {
         do {
             try Store.utf8(text).write(to: url, options: .atomic)

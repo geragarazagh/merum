@@ -489,6 +489,18 @@ private struct Parked {
         return options
     }
 
+    /// Edit > Spelling and Grammar from merum-cli: kept as the menu keeps it, for every note.
+    func setChecking(spelling: Bool?, grammar: Bool?) {
+        let d = UserDefaults.standard
+        if let spelling { d.set(spelling, forKey: "spellCheck") }
+        if let grammar { d.set(grammar, forKey: "grammarCheck") }
+        let spell = d.object(forKey: "spellCheck") as? Bool ?? true, gram = d.bool(forKey: "grammarCheck")
+        for v in views.values {
+            v.text.isContinuousSpellCheckingEnabled = spell
+            v.text.isGrammarCheckingEnabled = gram
+        }
+    }
+
     func spellingChanged(_ from: NSTextView) {
         let d = UserDefaults.standard
         d.set(from.isContinuousSpellCheckingEnabled, forKey: "spellCheck")
