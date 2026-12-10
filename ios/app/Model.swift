@@ -97,6 +97,10 @@ struct Row: Identifiable, Hashable {
             let curve = (n.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
             MainActor.assumeIsolated { if let end { self?.editors.keyboard(frame: end, duration: duration, curve: curve) } }
         })
+        // After the move: the room checked against where the bar really stands (Editors.keyboardSettled).
+        observers.append(nc.addObserver(forName: UIResponder.keyboardDidChangeFrameNotification, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.editors.keyboardSettled() }
+        })
         for name in [UITextField.textDidEndEditingNotification, UITextView.textDidEndEditingNotification] {
             observers.append(nc.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
                 MainActor.assumeIsolated { self?.editingEnded += 1 }

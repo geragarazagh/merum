@@ -170,8 +170,26 @@ final class EditorDock: UIView {
     let bar: KeyboardBar
 
     /// Room under the text for what covers the screen's bottom: the keyboard with the bar, or the bar alone (the safe
-    /// area under it is added by UIKit). Set inside the keyboard's own animation (Model's keyboard observer).
+    /// area under it is added by UIKit), plus `reserve`. Set inside the keyboard's own animation (Model's keyboard
+    /// observer).
     private(set) var keyboardInset: CGFloat = KeyboardBar.height
+    /// What covers the screen's bottom without the reserve (the scroll indicator stops there).
+    private var coveredInset: CGFloat = KeyboardBar.height
+
+    /// Free room kept under the caret's line, above the bar's fade (his recording 2026-12-10: typed, Returned or pasted
+    /// at the end, the caret slid under the fade over the bar and out of sight, «уходит в никуда», and the text could
+    /// not be scrolled further). The fade's 24 points, so the caret's line is never under it, and two empty lines of
+    /// the note's own font: room that grows with the text size and Dynamic Type, the same on every screen, as Apple
+    /// Notes keeps the line typed in clear of its bar. UIKit's own typing scroll and scrollCaretIntoView both keep the
+    /// caret above it, since it is part of the inset.
+    /// On a small screen at the largest text sizes two lines would take a third of what stays above the keyboard
+    /// (iPhone SE, AX3: 63-point lines), so the lines' room is capped at an eighth of the screen's height, never less
+    /// than one line.
+    var reserve: CGFloat {
+        let line = font.lineHeight
+        let screen = container.window?.bounds.height ?? 667
+        return (Fade.height + min(2 * line, max(line, screen / 8))).rounded(.up)
+    }
     func keyboard(frame end: CGRect, duration: Double, curve: UInt) {
         // A back swipe: the keyboard slides away with the screen, and comes back if the swipe is let go; the text keeps
         // its room and place meanwhile. Reported as the keyboard hiding (end at the screen's bottom) and then showing in
@@ -202,14 +220,28 @@ final class EditorDock: UIView {
         guard let tv = container.shown ?? views.values.first, let w = container.window else { return }
         let top = container.convert(w.convert(end, from: nil), from: w).minY   // the screen's coordinates into ours
         let covered = max(0, container.bounds.maxY - top)
-        let inset = max(KeyboardBar.height, covered - tv.safeAreaInsets.bottom)
-        if tv.isFirstResponder, end.height > bar.frame.height + 1 { typingInset = inset }
-        guard inset != keyboardInset else { return }
-        keyboardInset = inset
-        for v in views.values { Editors.setInset(inset, of: v) }
+        let base = max(KeyboardBar.height, covered - tv.safeAreaInsets.bottom)
+        if tv.isFirstResponder, end.height > bar.frame.height + 1 { typingInset = base }
+        guard base != coveredInset || base + reserve != keyboardInset else { return }
+        setInsets(base)
         // After a turn the keyboard's new frame comes last: the caret's line follows it inside the keyboard's own
         // animation (this notification's), not a frame later in layout (a one-line jump in landscape).
         if tv.caretPending { tv.scrollCaretIntoView(animated: false) }
+    }
+
+    /// The keyboard has stopped: the room under the text measured from the bar itself, where it stands. A keyboard's
+    /// frame in its notification does not always hold the bar riding on it: after a note was opened the last one
+    /// reported 328 points with the bar standing 384 points up, and the text's last 56 points lay under the bar (measured
+    /// on the simulator 2026-12-10). The caret's line, in view before, is kept in view.
+    func keyboardSettled() {
+        guard !heldForSwipe, let tv = container.shown, tv.isFirstResponder, bar.window != nil, container.window != nil else { return }
+        let top = bar.convert(bar.bounds, to: container).minY + max(0, bar.bounds.height - KeyboardBar.height - bar.under)
+        let base = max(KeyboardBar.height, container.bounds.maxY - top - tv.safeAreaInsets.bottom)
+        guard abs(base - coveredInset) > 0.5 else { return }
+        let caretShown = tv.caretInView
+        setInsets(base)
+        typingInset = base
+        if caretShown { tv.scrollCaretIntoView(animated: true) }
     }
 
     /// A back swipe is under way (keyboard(frame:)).
@@ -224,9 +256,16 @@ final class EditorDock: UIView {
     /// and nothing scrolls when it arrives (it scrolled in three jumps, 236, 77 and 44 points, after the push).
     private var typingInset: CGFloat?
 
-    private static func setInset(_ inset: CGFloat, of v: UITextView) {
+    /// Every kept view's room under the text: what covers the bottom plus the reserve; the scroll indicator without it.
+    private func setInsets(_ covered: CGFloat) {
+        coveredInset = covered
+        keyboardInset = covered + reserve
+        for v in views.values { Editors.setInset(keyboardInset, indicator: covered, of: v) }
+    }
+
+    private static func setInset(_ inset: CGFloat, indicator: CGFloat, of v: UITextView) {
         if v.contentInset.bottom != inset { v.contentInset.bottom = inset }
-        if v.verticalScrollIndicatorInsets.bottom != inset { v.verticalScrollIndicatorInsets.bottom = inset }
+        if v.verticalScrollIndicatorInsets.bottom != indicator { v.verticalScrollIndicatorInsets.bottom = indicator }
     }
 
     func showFacts(_ facts: Facts?) { bar.facts = facts }
@@ -237,6 +276,7 @@ final class EditorDock: UIView {
         bar = KeyboardBar(compose: {})
         container = EditorContainer(bar: bar)
         super.init()
+        keyboardInset = coveredInset + reserve
         // Another field let the input go (Find in Note's field closed, a rename): the dock takes it back once the turn
         // is over and nothing else has.
         NotificationCenter.default.addObserver(forName: UITextField.textDidEndEditingNotification, object: nil, queue: .main) { [weak self] _ in
@@ -294,6 +334,8 @@ final class EditorDock: UIView {
             attribute(v.textStorage)
             v.typingAttributes = a
         }
+        // The reserve is lines of the note's font.
+        setInsets(coveredInset)
     }
 
     // MARK: views
@@ -322,7 +364,7 @@ final class EditorDock: UIView {
         tv.typingAttributes = attributes
         tv.inputAccessoryView = bar
         tv.contentInset.bottom = keyboardInset
-        tv.verticalScrollIndicatorInsets.bottom = keyboardInset
+        tv.verticalScrollIndicatorInsets.bottom = coveredInset
         views[note.id] = tv
         order.append(note.id)
         evict()
@@ -445,9 +487,7 @@ final class EditorDock: UIView {
         tv.selectedRange = NSRange(location: note.storage.length, length: 0)
         editing = false
         if !tv.isFirstResponder {
-            let guess = typingInset ?? (container.window?.bounds.height ?? 852) * 0.42
-            keyboardInset = guess
-            for v in views.values { Editors.setInset(guess, of: v) }
+            setInsets(typingInset ?? (container.window?.bounds.height ?? 852) * 0.42)
         }
         tv.endPending = true
         tv.setNeedsLayout()
@@ -584,6 +624,7 @@ final class EditorDock: UIView {
     func scrollViewWillBeginDragging(_ sv: UIScrollView) {
         (sv as? NoteTextView)?.endPending = false
         (sv as? NoteTextView)?.caretPending = false
+        (sv as? NoteTextView)?.following = false
     }
 
     func textViewDidChangeSelection(_ tv: UITextView) {
@@ -611,10 +652,10 @@ final class EditorDock: UIView {
         tv.selectedRange = NSRange(location: range.location + length, length: 0)
         tv.inputDelegate?.textDidChange(tv)
         tv.inputDelegate?.selectionDidChange(tv)
-        // Placed as UIKit's typing places it (the caret's line just above the bar), so the Return that follows does not
-        // move the text again: scrollRangeToVisible stopped 85 points higher on a non-contiguous layout, and the next
+        // Placed as UIKit's typing places it (the caret's line just above the reserve), so the Return that follows does
+        // not move the text again: scrollRangeToVisible stopped 85 points higher on a non-contiguous layout, and the next
         // Return pulled the text back down in one frame (his recording: 76 down, then 29 up).
-        tv.scrollCaretIntoView(animated: true)
+        tv.followCaret()
     }
 
     // Every character change passes here. Text the core writes (undo, another device) takes the note's attributes, and
@@ -841,6 +882,13 @@ final class NoteTextView: UITextView {
         }
     }
 
+    /// Whether the caret's line is on screen above what covers the text's bottom.
+    var caretInView: Bool {
+        let line = caretLine()
+        let y = line.maxY + textContainerInset.top
+        return y > contentOffset.y + adjustedContentInset.top && line.minY + textContainerInset.top < contentOffset.y + bounds.height
+    }
+
     /// The caret's line in the container's coordinates.
     private func caretLine() -> CGRect {
         let lm = layoutManager
@@ -891,6 +939,26 @@ final class NoteTextView: UITextView {
         guard abs(y - contentOffset.y) > 0.5 else { return }
         setContentOffset(CGPoint(x: contentOffset.x, y: y), animated: animated && abs(y - contentOffset.y) < 2 * bounds.height)
     }
+
+    /// The caret's line into view after an edit the editor makes itself (a paste, a cut, the text of a picture), and
+    /// kept there while the layout settles: on a non-contiguous layout the line's place is an estimate until the text
+    /// before it is laid out, and a paste of 2,800 characters at the end stopped 291 points short, the caret under the
+    /// bar (measured on the simulator 2026-12-10). Looked at again after the move's animation and once a turn later, until
+    /// nothing moves (at most four times); a drag by the person ends it (scrollViewWillBeginDragging).
+    func followCaret() {
+        scrollCaretIntoView(animated: true)
+        following = true
+        func again(_ n: Int, after: Double) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
+                guard let self, self.following, n > 0 else { return }
+                let before = self.contentOffset.y
+                self.scrollCaretIntoView(animated: false)
+                if abs(self.contentOffset.y - before) > 0.5 { again(n - 1, after: 0.05) } else { self.following = false }
+            }
+        }
+        again(4, after: 0.35)
+    }
+    var following = false
 
     override func paste(_ sender: Any?) { MainActor.assumeIsolated { editors?.paste(into: self) } }
     override func copy(_ sender: Any?) { MainActor.assumeIsolated { editors?.copy(from: self) } }
@@ -997,8 +1065,9 @@ final class KeyboardBar: UIInputView {
         // The bar's text stops growing at the largest standard size, as the system bars' labels do.
         maximumContentSizeCategory = .extraExtraExtraLarge
         var c = UIButton.Configuration.glass()
-        // A fixed size, as the bars' own buttons keep theirs at every text size.
-        let symbol = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+        // A fixed size, as the bars' own buttons keep theirs at every text size; the bars' own weight (regular): the
+        // medium glyph drew heavier than Back, Share and «…» over it (his recording 2026-12-10, «непропорционально»).
+        let symbol = UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)
         c.image = UIImage(systemName: "square.and.pencil", withConfiguration: symbol)
         c.preferredSymbolConfigurationForImage = symbol
         c.cornerStyle = .capsule
@@ -1031,7 +1100,7 @@ final class KeyboardBar: UIInputView {
             solid.leadingAnchor.constraint(equalTo: leadingAnchor),
             solid.trailingAnchor.constraint(equalTo: trailingAnchor),
             fade.bottomAnchor.constraint(equalTo: row.topAnchor),
-            fade.heightAnchor.constraint(equalToConstant: 24),
+            fade.heightAnchor.constraint(equalToConstant: Fade.height),
             fade.leadingAnchor.constraint(equalTo: leadingAnchor),
             fade.trailingAnchor.constraint(equalTo: trailingAnchor),
             row.heightAnchor.constraint(equalToConstant: KeyboardBar.height),
@@ -1148,6 +1217,8 @@ private extension NSLayoutConstraint {
 
 /// The system background fading in from clear, top to bottom (reversed: fading out), in the current appearance.
 final class Fade: UIView {
+    /// The bar's fade over the text above it (KeyboardBar).
+    static let height: CGFloat = 24
     override class var layerClass: AnyClass { CAGradientLayer.self }
     private let reversed: Bool
     init(reversed: Bool = false) {

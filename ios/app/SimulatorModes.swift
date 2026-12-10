@@ -4,6 +4,10 @@
 //                            editing, pins, deletes. Every step checks that the library and the screen agree; the tally
 //                            goes to tmp/monkey.txt.
 //   -merumShots              the notes of the App Store pictures: a book, a picture read as text, everyday notes.
+//   -merumCaret              a note typed into at its end (characters, Return, a paste) with the keyboard up: after
+//                            each, the caret's clearance above what covers the text's bottom (the bar's fade) and
+//                            whether it is in view, to tmp/caret.txt; a pause after each phase for a screenshot
+//                            (tmp/caret-phase.txt names the phase on screen).
 // Both work on the simulator's own store, which they empty first.
 #if DEBUG && targetEnvironment(simulator)
 import UIKit
@@ -19,6 +23,7 @@ import Vision
             Task { try? await Task.sleep(for: .seconds(2)); await monkey(seconds: secs) }
         }
         if args.contains("-merumShots") { Task { await shots() } }
+        if args.contains("-merumCaret") { Task { try? await Task.sleep(for: .seconds(2)); await caret() } }
     }
 
     private static var app: Merum { Merum.shared }
@@ -170,6 +175,54 @@ import Vision
             for (i, l) in lines.enumerated() { (l as NSString).draw(at: CGPoint(x: 60, y: 190 + i * 90), withAttributes: body) }
         }
         return img.cgImage!
+    }
+
+    // MARK: caret clearance
+
+    private static func caret() async {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        var out: [String] = []
+        func write() { try? out.joined(separator: "\n").appending("\n").write(to: tmp.appendingPathComponent("caret.txt"), atomically: true, encoding: .utf8) }
+        func phase(_ p: String) { try? p.write(to: tmp.appendingPathComponent("caret-phase.txt"), atomically: true, encoding: .utf8) }
+        emptyLibrary()
+        let lines = (1...40).map { "Line \($0): the quick brown fox jumps over the lazy dog, again and again." }.joined(separator: "\n")
+        model.compose()
+        await pause(1500)
+        guard let tv = model.editors.container.shown else { out.append("no editor"); write(); return }
+        model.editors.replace(NSRange(location: 0, length: 0), with: lines, in: tv, kind: .paste)
+        await pause(1500)
+        /// The caret's line against the top of the bar's fade (what hides the text's bottom), in the window.
+        func measure(_ label: String) {
+            guard let w = tv.window, let pos = tv.selectedTextRange?.end else { return }
+            let c = tv.convert(tv.caretRect(for: pos), to: w)
+            let bar = model.editors.bar
+            let barTop = bar.convert(bar.bounds, to: w).minY
+            // The row's top: the bar's solid strip begins there and its fade 24 points above.
+            let rowTop = barTop + max(0, bar.bounds.height - KeyboardBar.height - bar.under)
+            let fadeTop = rowTop - 24
+            let visBottom = tv.convert(CGPoint(x: 0, y: tv.contentOffset.y + tv.bounds.height - tv.adjustedContentInset.bottom), to: w).y
+            let tvTop = tv.convert(CGPoint(x: 0, y: tv.contentOffset.y), to: w).y
+            out.append("\(label) tvTop \(Int(tvTop)) visBottom \(Int(visBottom)) barTop \(Int(barTop)) barH \(Int(bar.bounds.height)) caretBottom \(Int(c.maxY)) fadeTop \(Int(fadeTop)) clearance \(Int(fadeTop - c.maxY)) lineHeight \(Int(model.editors.font.lineHeight)) offset \(Int(tv.contentOffset.y)) contentH \(Int(tv.contentSize.height)) boundsH \(Int(tv.bounds.height)) insetB \(Int(tv.adjustedContentInset.bottom)) ci \(Int(tv.contentInset.bottom)) safeB \(Int(tv.safeAreaInsets.bottom)) reserve \(Int(model.editors.reserve)) firstResponder \(tv.isFirstResponder) screen \(Int(w.bounds.height)) size \(UIApplication.shared.preferredContentSizeCategory.rawValue)")
+            write()
+        }
+        measure("start")
+        phase("start"); await pause(3000)
+        for (i, ch) in "Typing at the end".enumerated() {
+            if model.editors.textView(tv, shouldChangeTextIn: tv.selectedRange, replacementText: String(ch)) { tv.insertText(String(ch)) }
+            await pause(60)
+            if i % 6 == 5 { measure("type\(i)") }
+        }
+        await pause(400); measure("typed")
+        phase("typed"); await pause(3000)
+        for i in 0..<3 {
+            if model.editors.textView(tv, shouldChangeTextIn: tv.selectedRange, replacementText: "\n") { tv.insertText("\n") }
+            await pause(300); measure("return\(i)")
+        }
+        phase("return"); await pause(3000)
+        model.editors.replace(tv.selectedRange, with: "\n" + lines, in: tv, kind: .paste)
+        await pause(800); measure("paste")
+        phase("paste"); await pause(3000)
+        phase("done")
     }
 }
 #endif
