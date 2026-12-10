@@ -5,18 +5,11 @@ import AppKit
 
 extension NSToolbarItem.Identifier {
     static let newNote = NSToolbarItem.Identifier("newNote")
-    static let share = NSToolbarItem.Identifier("share")
-    static let more = NSToolbarItem.Identifier("more")
     static let search = NSToolbarItem.Identifier("search")
-    static let pin = NSToolbarItem.Identifier("pin")
-    static let rename = NSToolbarItem.Identifier("rename")
-    static let findInNote = NSToolbarItem.Identifier("findInNote")
-    static let deleteNote = NSToolbarItem.Identifier("deleteNote")
 }
 
 @MainActor final class MainWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation,
-                                   NSSharingServicePickerToolbarItemDelegate, NSSearchFieldDelegate, NSMenuDelegate,
-                                   NSToolbarItemValidation {
+                                   NSSearchFieldDelegate {
     let library: Library
     let list: NotesListController
     let editor: EditorController
@@ -97,13 +90,17 @@ extension NSToolbarItem.Identifier {
         let tb = NSToolbar(identifier: "Merum")
         tb.delegate = self
         tb.displayMode = .iconOnly
-        // View > Customize Toolbar… and the bar's right-click menu, as Apple Notes, Finder and Copia (his recording
-        // 2026-11-26: the buttons moved and chosen by him, only what Merum itself needs); the choice is kept by AppKit.
-        tb.allowsUserCustomization = true
-        tb.autosavesConfiguration = true
+        // One fixed bar (dev/rules.md section 3, his word 2026-12-10): no Customize Toolbar…, no Icon and Text / Text
+        // Only on a right click. Before macOS 15 AppKit offers the display modes only with customisation on; from 15 it
+        // offers them unless they are turned off as well. Nothing is autosaved, so nothing a person set can change it.
+        tb.allowsUserCustomization = false
+        if #available(macOS 15.0, *) { tb.allowsDisplayModeCustomization = false }
+        tb.autosavesConfiguration = false
+        // The configuration builds 0.1-0.5 autosaved (their customisable bar): gone, so it brings back nothing and
+        // leaves nothing behind.
+        UserDefaults.standard.removeObject(forKey: "NSToolbar Configuration Merum")
         w.toolbar = tb
         w.toolbarStyle = .unified
-        repairBar()
         applyMinimum()
         // The person's size and place, for good, as AppKit keeps them (with the system's tiling state, so a window left
         // in a tiled half comes back in it, and leaving the tile still gives back the size from before it); the first
@@ -132,18 +129,6 @@ extension NSToolbarItem.Identifier {
         NotificationCenter.default.addObserver(forName: Library.didChange, object: library, queue: nil) { [weak self] n in
             let change = n.userInfo?[Library.changeKey] as? Library.Change
             MainActor.assumeIsolated { self?.changed(change) }
-        }
-        // The bar's buttons moved with ⌘-drag, outside Customize Toolbar…: AppKit tells the delegate nothing of a move,
-        // but saves the bar's new order in the defaults at once (measured on macOS 27), so a change there that leaves
-        // the bar unlike the one measured is measured again. The save comes from inside AppKit's change of the bar, at
-        // every single item: the bar is repaired and measured a turn later, once (repaired at once, an item put back
-        // while a change was taking items out of the bar made it never empty: a main thread stuck for minutes in the
-        // monkey test, 2026-11-27).
-        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, !self.repairing, let bar = self.window?.toolbar, bar.items.map(\.itemIdentifier) != self.measuredBar else { return }
-                self.settleSoon()
-            }
         }
         known = Set(library.notes.map(\.id))
         editor.observeStorages()
@@ -358,8 +343,6 @@ extension NSToolbarItem.Identifier {
             return true
         case #selector(showNotesList(_:)):
             return true
-        case #selector(searchNotes(_:)):
-            return searchItem != nil   // Search taken out of the bar by Customize Toolbar…
         case #selector(performFindPanelAction(_:)):
             return editor.textView?.validateMenuItem(item) ?? false
         default:
@@ -376,42 +359,25 @@ extension NSToolbarItem.Identifier {
         return false
     }
 
-    /// The minimum measured again (Sizer) and applied: to the note's split item, so that the sidebar gives up room
-    /// before the note does, and to the window, the same with the sidebar shown or hidden.
-    /// Never more than the screen's visible area: a bar wider than the screen (dozens of spaces, a system that lays the
-    /// bar out wider than measured) leaves some buttons in the » overflow rather than a window that cannot be made
-    /// smaller or seen whole (with the window wider than the screen, Customize Toolbar…'s sheet opened out of sight).
-    /// While Customize Toolbar…'s sheet is up, a minimum larger than the window waits for the sheet to close, so the window
-    /// and the sheet hanging from it stay put under a drag (Apple Notes' window never changes size for its bar either).
-    func applyMinimum(sheetClosed: Bool = false) {
+    /// The minimum measured (Sizer) and applied: to the note's split item, so that the sidebar gives up room before the
+    /// note does, and to the window, the same with the sidebar shown or hidden.
+    /// Never more than the screen's visible area: a system that lays the bar out wider than any screen leaves a button in
+    /// the » overflow rather than a window that cannot be made smaller or seen whole.
+    func applyMinimum() {
         guard let w = window else { return }
         defer { fitSidebar() }
         let need = sizer.measure()
-        measuredBar = w.toolbar?.items.map(\.itemIdentifier) ?? []
         let v = (w.screen ?? NSScreen.main)?.visibleFrame.size ?? NSSize(width: Sizer.widest, height: Sizer.widest)
-        let editor = max(200, min(need.editor, (v.width - Self.sidebarMin).rounded(.down)))
-        let height = max(100, min(need.height, v.height.rounded(.down)))
-        if !sheetClosed, w.toolbar?.customizationPaletteIsRunning == true,
-           Self.sidebarMin + editor > w.frame.width + 0.5 || height > w.frame.height + 0.5 {
-            return   // windowDidEndSheet applies it
-        }
-        editorMin = editor
+        editorMin = max(200, min(need.editor, (v.width - Self.sidebarMin).rounded(.down)))
         perSidebar = need.perSidebar
-        minHeight = height
+        minHeight = max(100, min(need.height, v.height.rounded(.down)))
         // The note's share less the divider: the measure took the window's width beside the sidebar, the divider in it.
         split.splitViewItems.last?.minimumThickness = editorMin - split.splitView.dividerThickness
         w.minSize = minimumSize
-        // A window smaller than the new minimum (a button added, an old saved frame) grows to it, kept on its screen.
+        // A window smaller than the minimum (an old saved frame, a larger text size) grows to it, kept on its screen.
         if w.frame.width < w.minSize.width - 0.5 || w.frame.height < w.minSize.height - 0.5 { fitOnScreen() }
     }
 
-    /// Customize Toolbar… done: measured again whatever happened in the sheet, since a button moved within the bar (New
-    /// Note dragged over the sidebar) tells the delegate nothing, and the order decides the minimum; a measure of the
-    /// same bar is the one kept. The bar still reports its palette running while the sheet's end is announced (macOS
-    /// 13, measured): the minimum that waited is applied without asking it.
-    private var measuredBar: [NSToolbarItem.Identifier] = []
-
-    func windowDidEndSheet(_ notification: Notification) { repairBar(); applyMinimum(sheetClosed: true); relayoutBar() }
     /// Another display, another visible area: the minimum is cut to it again (the measure itself is kept).
     func windowDidChangeScreen(_ notification: Notification) { applyMinimum() }
 
@@ -473,162 +439,26 @@ extension NSToolbarItem.Identifier {
     }
 
     // MARK: toolbar
-    // As Apple Notes and Copia (his recording 2026-11-25: «создать новую заметку… Шэр, отправить… три точки… поиск
-    // должен быть по-любому»): the sidebar button over the list; New Note, Share, the «…» menu and Search over the note.
-    // Every command here is also in the menu bar (HIG: the toolbar is never the only way).
+    // One fixed set, his own bar of 2026-11-27 and his decision of 2026-12-10 (dev/rules.md section 3, the card): the
+    // sidebar button over the list, then the note's name (the window's title), New Note and Search over the note. Share,
+    // Pin, Rename, Save…, Sort By and Delete live in the menu bar and the list's right-click menu, as in Apple Notes.
 
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        Self.fixedItems + [.newNote, .flexibleSpace, .share, .more, .search]
-    }
+    /// The sidebar button over the list and the sidebar's tracking separator first: an item before the separator made
+    /// AppKit lay the bar out on every display cycle on macOS 27 (50-90 % of a core idle, his «шевелится», 2026-11-27).
+    static let barItems: [NSToolbarItem.Identifier] = [.toggleSidebar, .sidebarTrackingSeparator, .newNote, .search]
 
-    /// The start of the bar, fixed: the sidebar button over the list, then the sidebar's tracking separator; neither can
-    /// be dragged or taken out, and nothing goes before the separator (Notes on macOS 27 takes no drop before its own
-    /// separator either: a button ⌘-dragged over its sidebar lands after it). An item there sits in the
-    /// part of the bar as wide as the sidebar, falls into the » overflow when it does not fit, and with any such item
-    /// AppKit's bar lays itself out again on every display cycle (measured on macOS 27, 2026-11-27: 50-80 % of a core
-    /// with the window idle, the bar's buttons wiggling, the right-click menu not coming, a beachball at times; his two
-    /// looks that day: [sidebar, New Note, separator] and [sidebar, Share, separator]).
-    static let fixedItems: [NSToolbarItem.Identifier] = [.toggleSidebar, .sidebarTrackingSeparator]
-
-    func toolbarImmovableItemIdentifiers(_ toolbar: NSToolbar) -> Set<NSToolbarItem.Identifier> { Set(Self.fixedItems) }
-
-    /// Customize Toolbar… and ⌘-drag ask before every drop: the fixed items only where they are, the rest only after them
-    /// (NSNotFound is a drag out of the bar, a removal).
-    func toolbar(_ toolbar: NSToolbar, itemIdentifier: NSToolbarItem.Identifier, canBeInsertedAt index: Int) -> Bool {
-        if let i = Self.fixedItems.firstIndex(of: itemIdentifier) { return index == i }
-        return index == NSNotFound || index >= Self.fixedItems.count
-    }
-
-    /// A bar with the fixed start: the sidebar button and the separator first, once each, every other item after them in
-    /// its order. A configuration kept from a build that allowed other bars is repaired, not obeyed.
-    /// Never nothing after the separator: a flexible space there, which looks the same as an empty bar. With nothing over
-    /// the note macOS 27 throws inside Customize Toolbar… as it opens (-[NSToolbarView _beginCustomizationMode], an
-    /// unrecognized selector sent from +[NSToolbarClippedItemsIndicatorViewer willHaveItemsToDisplayForItemViewers:]), the
-    /// sheet never comes and can never be opened again for that bar (measured 2026-11-27; the same with his bar of that
-    /// day, [sidebar, Share, separator]).
-    static func repaired(_ ids: [NSToolbarItem.Identifier]) -> [NSToolbarItem.Identifier] {
-        let rest = ids.filter { !fixedItems.contains($0) }
-        return fixedItems + (rest.isEmpty ? [.flexibleSpace] : rest)
-    }
-
-    /// The bar brought to its fixed start where it is not (a configuration autosaved by an earlier build, or a change
-    /// AppKit made without asking the delegate). Not while Customize Toolbar…'s sheet is up: its end repairs.
-    func repairBar() {
-        guard let tb = window?.toolbar, !tb.customizationPaletteIsRunning else { return }
-        let ids = tb.items.map(\.itemIdentifier), good = Self.repaired(ids)
-        guard ids != good else { return }
-        repairing = true
-        defer { repairing = false }
-        // Only what has to move, item by item as Customize Toolbar… does, so the autosaved configuration follows: the
-        // first place unlike the repaired bar gets its item, moved from further on or put in when missing (a search
-        // left where it is keeps its query).
-        var k = 0
-        while k < good.count {
-            let now = tb.items.map(\.itemIdentifier)
-            if k < now.count && now[k] == good[k] { k += 1; continue }
-            if let j = now.indices.dropFirst(k).first(where: { now[$0] == good[k] }) { tb.removeItem(at: j) }
-            tb.insertItem(withItemIdentifier: good[k], at: k)
-            k += 1
-        }
-        while tb.items.count > good.count { tb.removeItem(at: tb.items.count - 1) }
-    }
-    private var repairing = false
-    /// The palette: the default buttons and the «…» menu's note commands, each one click instead of two.
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        Self.fixedItems + [.newNote, .share, .more, .search,
-         .pin, .rename, .findInNote, .deleteNote, .space, .flexibleSpace]
-    }
-
-    /// The buttons changed (Customize Toolbar…): the minimum is measured again once the bar has settled.
-    func toolbarWillAddItem(_ notification: Notification) { remeasureSoon(notification) }
-
-    private func remeasureSoon(_ n: Notification) {
-        guard (n.object as? NSToolbar) === window?.toolbar, !repairing else { return }
-        settleSoon()
-    }
-    /// The bar repaired and the minimum measured on the next turn of the run loop, once for the many items a change adds
-    /// or takes out at once.
-    private func settleSoon() {
-        guard !remeasuring else { return }
-        remeasuring = true
-        DispatchQueue.main.async { [weak self] in self?.remeasuring = false; self?.repairBar(); self?.applyMinimum(); self?.relayoutBar() }
-    }
-
-    /// The bar laid out again from its width as it stands. AppKit's bar decides what goes into » and whether Search folds
-    /// to its magnifier when the window's width changes, not when an item comes in: a flexible space dropped into a bar
-    /// at its minimum left Search folded, at a width where the same bar shows it whole, until the window was next resized
-    /// (measured on macOS 27, 2026-11-27, one in a few thousand changes of the monkey test). Every view of the title bar
-    /// marked for layout (no private class looked up), once per change of the bar.
-    func relayoutBar() {
-        guard let w = window, let frame = w.contentView?.superview else { return }
-        func mark(_ v: NSView) { v.needsLayout = true; v.subviews.forEach(mark) }
-        for v in frame.subviews where v !== w.contentView { mark(v) }
-        frame.layoutSubtreeIfNeeded()
-    }
-    private var remeasuring = false
-
-    func toolbarDidRemoveItem(_ notification: Notification) {
-        remeasureSoon(notification)
-        // Search taken out of the bar: its filter goes with it, or the list stays cut by a query nobody sees.
-        guard let item = notification.userInfo?["item"] as? NSToolbarItem, item.itemIdentifier == .search else { return }
-        searchItem?.searchField.stringValue = ""
-        list.search("")
-        searchItem = nil
-    }
-
-    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
-        switch item.itemIdentifier {
-        case .pin:
-            let t = pinTitle
-            item.label = t; item.toolTip = t
-            item.image = NSImage(systemSymbolName: t.hasPrefix("Unpin") ? "pin.slash" : "pin", accessibilityDescription: t)
-            return !pinTargets.isEmpty
-        case .rename, .deleteNote: return current != nil
-        case .findInNote: return editor.textView != nil
-        default: return true
-        }
-    }
-
-    private func button(_ id: NSToolbarItem.Identifier, _ title: String, _ symbol: String, _ action: Selector,
-                        tag: Int = 0) -> NSToolbarItem {
-        let item = NSToolbarItem(itemIdentifier: id)
-        item.label = title; item.paletteLabel = title; item.toolTip = title
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        item.isBordered = true
-        item.target = self
-        item.action = action
-        item.tag = tag
-        return item
-    }
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { Self.barItems }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { Self.barItems }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch id {
         case .newNote:
-            return button(id, "New Note", "square.and.pencil", #selector(newNote(_:)))
-        case .pin:
-            let item = button(id, "Pin", "pin", #selector(pinNotes(_:)))
-            item.paletteLabel = "Pin"
-            return item
-        case .rename:
-            return button(id, "Rename", "character.cursor.ibeam", #selector(renameNote(_:)))
-        case .findInNote:
-            return button(id, "Find in Note", "text.magnifyingglass", #selector(performFindPanelAction(_:)),
-                          tag: NSTextFinder.Action.showFindInterface.rawValue)
-        case .deleteNote:
-            return button(id, "Delete Note", "trash", #selector(deleteOpenNote(_:)))
-        case .share:
-            let item = NSSharingServicePickerToolbarItem(itemIdentifier: id)
-            item.label = "Share"; item.paletteLabel = "Share"; item.toolTip = "Share"
-            item.delegate = self
-            return item
-        case .more:
-            let item = NSMenuToolbarItem(itemIdentifier: id)
-            item.label = "More"; item.paletteLabel = "More"; item.toolTip = "More"
-            item.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "More")
-            item.showsIndicator = false
-            // The palette of Customize Toolbar… asks for its own copy (flag false): it gets a menu of its own, as one
-            // menu cannot be two items' at once and the bar's «…» would lose its own.
-            item.menu = flag ? moreMenu() : NSMenu()
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "New Note"; item.paletteLabel = "New Note"; item.toolTip = "New Note"
+            item.image = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: "New Note")
+            item.isBordered = true
+            item.target = self
+            item.action = #selector(newNote(_:))
             return item
         case .search:
             let item = NSSearchToolbarItem(itemIdentifier: id)
@@ -638,44 +468,12 @@ extension NSToolbarItem.Identifier {
             item.searchField.target = self
             item.searchField.action = #selector(searchChanged(_:))
             item.searchField.delegate = self
-            // Only the bar's own field is the search: the palette's copy (flag false) goes when the sheet closes, and
-            // kept here it left ⌥⌘F and the list's filter pointing at a field nobody sees.
+            // Only the window's own bar is the search: the measuring copy (Sizer, flag false) is not.
             if flag { searchItem = item }
             return item
         default:
             return nil
         }
-    }
-
-    /// The «…» menu, as the iPhone's: Find in Note; Pin, Rename, Save…, Sort By; Delete Note. Every command in it is
-    /// also in the menu bar. (The counts the iPhone shows in it are the line under the Mac's text, always in sight.)
-    let more = NSMenu()
-
-    private func moreMenu() -> NSMenu {
-        more.delegate = self
-        more.autoenablesItems = true
-        return more
-    }
-
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        guard menu === more else { return }
-        menu.removeAllItems()
-        func add(_ t: String, _ a: Selector?, tag: Int = 0) {
-            let it = NSMenuItem(title: t, action: a, keyEquivalent: "")
-            it.target = a == nil ? nil : self
-            it.tag = tag
-            menu.addItem(it)
-        }
-        add("Find in Note", #selector(performFindPanelAction(_:)), tag: NSTextFinder.Action.showFindInterface.rawValue)
-        menu.addItem(.separator())
-        add(pinTitle, #selector(pinNotes(_:)))
-        add("Rename", #selector(renameNote(_:)))
-        add("Save…", #selector(saveNote(_:)))
-        let sort = NSMenuItem(title: "Sort By", action: nil, keyEquivalent: "")
-        sort.submenu = Menus.sortMenu()
-        menu.addItem(sort)
-        menu.addItem(.separator())
-        add("Delete Note", #selector(deleteOpenNote(_:)))
     }
 
     /// The open note's row follows its typing (date edited, the beginning of the text) a moment after a pause.
@@ -696,17 +494,18 @@ extension NSToolbarItem.Identifier {
     }
     var pinTitle: String { list.pinTitle(pinTargets) }
 
-    /// File > Pin Note / Unpin Note(s), the list's right-click menu, the «…» menu: one undo step (the core's).
+    /// File > Pin Note / Unpin Note(s) and the list's right-click menu: one undo step (the core's).
     @objc func pinNotes(_ sender: Any?) { list.pin(pinTargets) }
 
-    /// The note open, deleted as Delete does in the list (the «…» menu's Delete Note).
+    /// The note open, deleted as Delete does in the list (merum-cli and the trials).
     @objc func deleteOpenNote(_ sender: Any?) {
         guard let n = current else { return }
         library.delete([n])
     }
 
-    func items(for item: NSSharingServicePickerToolbarItem) -> [Any] {
-        let picked = list.selectedNotes.count > 1 ? list.selectedNotes : current.map { [$0] } ?? []
+    /// File > Share: the notes selected in the list while it has the keys, else the note open, as one text (Copia's join).
+    var shareItems: [Any] {
+        let picked = window?.firstResponder === list.table && !list.selectedNotes.isEmpty ? list.selectedNotes : current.map { [$0] } ?? []
         let texts = picked.map { $0.storage.string }.filter { !$0.isEmpty }
         return texts.isEmpty ? [] : [texts.joined(separator: "\n")]
     }

@@ -20,13 +20,10 @@
 //   select <location> <length|end>                      a selection in the open note
 //   selectranges <loc>,<len> …, clipread                 several selected ranges; the whole clipboard and its types
 //   minimum                                             the window's measured minimum and the time one measure takes
-//   customize                                           Customize Toolbar… opened and closed; is the search still the bar's
-//   bar <id,id,…>, barsweep <random> <seed> [from] [n]   the toolbar's items set; every bar the sheet allows, its minimum checked
-//   custflow                                            Customize Toolbar… with items taken out and put back, the sheet's place
 //   sidebar <width>|hide|show                           the sidebar set; what of the bar shows
-//   monkey <n> <seed>, barcheck <label>, idle <s>       the toolbar's monkey test and its checks at rest (monkey.swift)
+//   barcheck <label>, idle <s>, gap <label>             the bar at rest (barcheck.swift); the main thread's longest gap
 //   sbsweep, sbneed                                     the bar at the minimum for every sidebar width; the note's need per width
-//   tbadd <id> <i>, sheet open|close, tomin, unfold, relayout view|nudge, itemframes   single bar steps and looks
+//   tomin, unfold, relayout view|nudge, itemframes      single bar steps and looks
 //   clickrow <row>, rowgeom <label>, rowtrace <label> <frames>, offscreen [opaque]   a real click in the list; the
 //                                                       rows' places as computed and as drawn, frame by frame; the
 //                                                       window out of sight (opaque: for pictures by its id in <dir>/winid)
@@ -120,6 +117,8 @@ import Carbon.HIToolbox
             }
         case "menu":
             let path = String(rest).components(separatedBy: "/")
+            // As a menu opening asks its delegate first (File's Share item is made then).
+            for top in NSApp.mainMenu?.items ?? [] { if let m = top.submenu { m.delegate?.menuNeedsUpdate?(m) } }
             guard let it = findItem(path), let menu = it.menu else { record(["menu": String(rest), "found": false]); return }
             menu.update()
             record(["menu": String(rest), "enabled": it.isEnabled, "title": it.title])
@@ -145,6 +144,24 @@ import Carbon.HIToolbox
             }
             if let main = NSApp.mainMenu { walk(main, "") }
             record(["validate": w.count > 1 ? w[1] : "", "items": items])
+        case "menuitems":
+            // menuitems <Menu>: a menu of the menu bar as it would open (its delegate asked first): titles, enabled, submenus
+            guard let m = NSApp.mainMenu?.items.first(where: { $0.title == w[1] })?.submenu else { return }
+            m.delegate?.menuNeedsUpdate?(m)
+            m.update()
+            record(["menuitems": w[1], "items": m.items.filter { !$0.isHidden }.map { it -> String in
+                it.isSeparatorItem ? "—" : it.title + (it.isEnabled ? "" : " (off)") + (it.identifier == Menus.shareID ? " [\(it.action.map(NSStringFromSelector) ?? "nil") \(it.target.map { String(describing: type(of: $0)) } ?? "nil")]" : "") + (it.submenu.map { " > " + $0.items.map(\.title).joined(separator: ", ") } ?? "")
+            }])
+        case "rightclickrow":
+            // rightclickrow <row>: a real right click on a list row; the menu stays open (Escape: key esc 53)
+            let t = app.main.list.table
+            guard let i = Int(w[1]), i < t.numberOfRows, let win = t.window else { return }
+            let r = t.rect(ofRow: i)
+            let p = t.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
+            if let e = NSEvent.mouseEvent(with: .rightMouseDown, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                          windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                NSApp.postEvent(e, atStart: false)
+            }
         case "probe":
             // The first edit of the open note, piece by piece.
             guard let n = app.main.current, let t = app.main.editor.textView, let w = app.main.window else { return }
@@ -256,13 +273,6 @@ import Carbon.HIToolbox
             do { if w[1] == "on" { try loginItem.register() } else if w[1] == "off" { try await loginItem.unregister() } }
             catch { record(["login": w[1], "error": "\(error)"]) }
             record(["login": w[1], "status": ["notRegistered", "enabled", "requiresApproval", "notFound"][min(loginItem.status.rawValue, 3)]])
-        case "more":
-            // more [seconds]: the «…» menu as it would open, then again after a wait (the counts arriving)
-            let m = app.main.more
-            app.main.menuNeedsUpdate(m)
-            record(["more": m.items.map { $0.isSeparatorItem ? "—" : $0.title }])
-            try? await Task.sleep(nanoseconds: UInt64((Double(w.count > 1 ? w[1] : "1") ?? 1) * 1e9))
-            record(["moreLater": m.items.map { $0.isSeparatorItem ? "—" : $0.title }])
         case "resizebench":
             // resizebench <frames>: a live resize, the window's width going 100 pt narrower and back, each frame timed to drawn
             guard let win = app.main.window else { return }
@@ -280,16 +290,6 @@ import Carbon.HIToolbox
             win.setFrame(start, display: true)
             let s = times.sorted()
             record(["resizebench": n, "medianMs": s[s.count / 2], "maxMs": s.last!, "open": app.main.current?.title ?? "-", "length": app.main.current?.length ?? 0])
-        case "customize":
-            // customize: View > Customize Toolbar… opened and closed with Done; records whether the search ⌥⌘F uses is
-            // still the bar's (the palette's copies once took its place)
-            guard let win = app.main.window else { return }
-            record(["searchInBarBefore": app.main.searchIsInBar])
-            win.runToolbarCustomizationPalette(nil)
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if let sheet = win.attachedSheet { win.endSheet(sheet) }
-            try? await Task.sleep(nanoseconds: 800_000_000)
-            record(["searchInBarAfter": app.main.searchIsInBar, "sheetGone": win.attachedSheet == nil])
         case "manynotes":
             // manynotes <n>: n short notes made at once
             for i in 0..<(Int(w[1]) ?? 10) { _ = Commands.new(app.library, text: "Note text number \(i)", name: nil) }
@@ -317,200 +317,6 @@ import Carbon.HIToolbox
             record(["minimum": NSStringFromSize(app.main.minimumSize), "editorMin": app.main.editorMin, "measureMs": ms,
                     "windowMin": NSStringFromSize(app.main.window?.minSize ?? .zero), "frame": NSStringFromRect(app.main.window?.frame ?? .zero),
                     "bar": (app.main.window?.toolbar?.items ?? []).map(\.itemIdentifier.rawValue)])
-        case "bar":
-            // bar <id,id,…>: the toolbar's items replaced, one by one as Customize Toolbar… does, then the minimum
-            guard let tb = app.main.window?.toolbar else { return }
-            let ids = w.count > 1 && !w[1].isEmpty ? w[1].components(separatedBy: ",") : []
-            while !tb.items.isEmpty { tb.removeItem(at: 0) }
-            for (i, id) in ids.enumerated() { tb.insertItem(withItemIdentifier: NSToolbarItem.Identifier(id), at: i) }
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            // The real window's own narrowest width that shows as much as at 1700 pt, the sidebar at its narrowest
-            guard let win = app.main.window else { return }
-            let keep = win.minSize, ed = app.main.split.splitViewItems[1], edMin = ed.minimumThickness
-            win.minSize = NSSize(width: 100, height: 100); ed.minimumThickness = 10
-            func seen(_ width: CGFloat) -> Int {
-                var f = win.frame; f.size.width = width; win.setFrame(f, display: false)
-                app.main.split.splitView.setPosition(MainWindow.sidebarMin, ofDividerAt: 0)
-                win.layoutIfNeeded()
-                let spacers: Set<NSToolbarItem.Identifier> = [.flexibleSpace, .space, .sidebarTrackingSeparator]
-                return (tb.visibleItems ?? []).filter { !spacers.contains($0.itemIdentifier) }.count
-            }
-            let all = seen(1700)
-            var lo: CGFloat = 300, hi: CGFloat = 1700
-            while hi - lo > 1 { let mid = ((lo + hi) / 2).rounded(); if seen(mid) >= all { hi = mid } else { lo = mid } }
-            win.minSize = keep; ed.minimumThickness = edMin
-            record(["realNarrowestShown": hi, "title": win.title, "sideWidth": app.main.split.splitViewItems[0].viewController.view.frame.width])
-            record(["bar": tb.items.map(\.itemIdentifier.rawValue), "minimum": NSStringFromSize(app.main.minimumSize),
-                    "frame": NSStringFromRect(app.main.window!.frame),
-                    "visible": (tb.visibleItems ?? []).map(\.itemIdentifier.rawValue)])
-        case "barsweep":
-            // barsweep <random> <seed>: every subset of Customize Toolbar…'s items in the default order, then <random> bars
-            // of random items in random order with repeated spaces, and the edge cases (empty, everything, the bar that
-            // once made a 2400 pt minimum); for each, the minimum must fit the screen's visible area, the window must
-            // shrink to it, and the real bar at the minimum must show as many items as at the screen's full width.
-            guard let win = app.main.window, let tb = win.toolbar, let screen = win.screen ?? NSScreen.main else { return }
-            let palette: [NSToolbarItem.Identifier] = [.toggleSidebar, .sidebarTrackingSeparator, .newNote, .flexibleSpace,
-                                                       .share, .more, .search, .pin, .rename, .findInNote, .deleteNote, .space]
-            var bars: [[NSToolbarItem.Identifier]] = [[], palette, app.main.toolbarDefaultItemIdentifiers(tb),
-                [.toggleSidebar, .newNote, .sidebarTrackingSeparator],
-                [.sidebarTrackingSeparator], [.search], [.search, .sidebarTrackingSeparator, .toggleSidebar],
-                palette.reversed(), Array(repeating: .space, count: 60) + [.search], Array(repeating: .flexibleSpace, count: 30)]
-            for mask in 1..<(1 << palette.count) { bars.append(palette.indices.filter { mask & (1 << $0) != 0 }.map { palette[$0] }) }
-            var seed = UInt64(w.count > 2 ? Int(w[2]) ?? 1 : 1)
-            func next(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int((seed >> 33) % UInt64(n)) }
-            for _ in 0..<(w.count > 1 ? Int(w[1]) ?? 0 : 0) {
-                var b = palette.filter { _ in next(2) == 0 }
-                for _ in 0..<next(4) { b.append([.space, .flexibleSpace][next(2)]) }
-                for i in b.indices.reversed() { b.swapAt(i, next(i + 1)) }
-                bars.append(b)
-            }
-            // Only bars the delegate allows (the fixed start): every other one is repaired at launch and refused in the sheet.
-            var seen = Set<String>()
-            bars = bars.map(MainWindow.repaired).filter { seen.insert($0.map(\.rawValue).joined(separator: ",")).inserted }
-            let v = screen.visibleFrame
-            var fails: [[String: Any]] = [], slow = 0.0, widest = 0.0, tallest = 0.0, unlike = 0, slowBar = "", times: [Double] = []
-            let t00 = CACurrentMediaTime()
-            // [from] [count]: a slice of the list, for one process each (AppKit's toolbar grows slower with every change in
-            // one process: ~0.06 s a bar at first, ~0.4 s after 1,500 on macOS 27)
-            let from = w.count > 3 ? Int(w[3]) ?? 0 : 0, take = w.count > 4 ? Int(w[4]) ?? bars.count : bars.count
-            bars = Array(bars[min(from, bars.count)..<min(from + take, bars.count)])
-            for (n, b) in bars.enumerated() {
-                // Back to the run loop between bars, as between the person's changes: the split view's delayed requests
-                // (one per resize) piled up unrun and made every later resize slower.
-                try? await Task.sleep(nanoseconds: 1_000_000)
-                autoreleasepool {
-                if n % 250 == 0 { FileHandle.standardError.write(Data("barsweep \(n)/\(bars.count) \(Int(CACurrentMediaTime() - t00)) s\n".utf8)) }
-                while !tb.items.isEmpty { tb.removeItem(at: 0) }
-                for (i, id) in b.enumerated() { tb.insertItem(withItemIdentifier: id, at: i) }
-                let t0 = CACurrentMediaTime()
-                app.main.applyMinimum()
-                let ms = (CACurrentMediaTime() - t0) * 1000
-                times.append(ms)
-                if ms > slow { slow = ms; slowBar = b.map(\.rawValue).joined(separator: ",") }
-                let m = win.minSize
-                widest = max(widest, m.width); tallest = max(tallest, m.height)
-                func count() -> Int {
-                    win.layoutIfNeeded()
-                    let spacers: Set<NSToolbarItem.Identifier> = [.flexibleSpace, .space, .sidebarTrackingSeparator]
-                    return (tb.visibleItems ?? []).filter { !spacers.contains($0.itemIdentifier) }.count
-                }
-                // The bar at the screen's full width and at the minimum, the sidebar at its narrowest (the part of the bar
-                // over it holds what that width holds at any window width) and then hidden.
-                let side = app.main.split.splitViewItems[0]
-                var counts: [Int] = []
-                for collapsed in [false, true] {
-                    side.isCollapsed = collapsed
-                    for width in [v.width, m.width] {
-                        win.setFrame(NSRect(x: v.minX, y: v.minY, width: width, height: m.height), display: false)
-                        if !collapsed { app.main.split.splitView.setPosition(MainWindow.sidebarMin, ofDividerAt: 0) }
-                        var c = count()
-                        // The bar follows the divider a turn later at times (macOS 27): a short count is taken again once
-                        // the run loop has turned, as the person's next look would.
-                        if width == m.width, c < counts.last ?? 0 {
-                            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
-                            c = count()
-                        }
-                        counts.append(c)
-                    }
-                }
-                side.isCollapsed = false
-                win.setFrame(NSRect(x: v.minX, y: v.minY, width: m.width, height: m.height), display: false)
-                win.layoutIfNeeded()
-                let f = win.frame
-                let ids = b.map(\.rawValue).joined(separator: ",")
-                if m.width > v.width + 0.5 || m.height > v.height + 0.5 || abs(f.width - m.width) > 0.5 || abs(f.height - m.height) > 0.5 {
-                    fails.append(["bar": ids, "min": NSStringFromSize(m), "frame": NSStringFromRect(f)])
-                }
-                if counts[1] < counts[0] || counts[3] < counts[2] {
-                    unlike += 1
-                    if unlike <= 20 { fails.append(["bar": ids, "shownWideMin": [counts[0], counts[1]], "hiddenWideMin": [counts[2], counts[3]], "min": NSStringFromSize(m)]) }
-                }
-            } }
-            times.sort()
-            record(["barsweep": bars.count, "fails": fails, "barShortAtMinimum": unlike, "slowestMs": slow, "slowestBar": slowBar,
-                    "medianMs": times.isEmpty ? 0 : times[times.count / 2], "p95Ms": times.isEmpty ? 0 : times[times.count * 95 / 100],
-                    "widestMin": widest, "tallestMin": tallest, "visible": NSStringFromRect(v),
-                    "seconds": CACurrentMediaTime() - t00])
-        case "custflow":
-            // custflow: Customize Toolbar… at the smallest and at a screen-wide window; items taken out and put back while
-            // the sheet is up, one by one as drags do; then the bar that once made a 2400 pt minimum. Records the window,
-            // the sheet and the screen at each step: the sheet must be on the screen, the window must not move or grow
-            // under it, and after Done the window must hold the minimum.
-            guard let win = app.main.window, let tb = win.toolbar, let screen = win.screen ?? NSScreen.main else { return }
-            let v = screen.visibleFrame
-            func state(_ label: String) {
-                // The measure the change asked for, timed here rather than on the next turn (the same work, once).
-                let t0 = CACurrentMediaTime()
-                app.main.applyMinimum()
-                let ms = (CACurrentMediaTime() - t0) * 1000
-                win.layoutIfNeeded()
-                let sheet = win.attachedSheet?.frame
-                record(["step": label, "frame": NSStringFromRect(win.frame), "min": NSStringFromSize(win.minSize),
-                        "sheet": sheet.map(NSStringFromRect) ?? "-", "sheetOnScreen": sheet.map { v.insetBy(dx: -1, dy: -1).contains($0) } ?? false,
-                        "bar": tb.items.map(\.itemIdentifier.rawValue).joined(separator: ","),
-                        "visible": (tb.visibleItems ?? []).count, "ms": ms])
-            }
-            func setBar(_ ids: [NSToolbarItem.Identifier]) {
-                while !tb.items.isEmpty { tb.removeItem(at: 0) }
-                for (i, id) in ids.enumerated() { tb.insertItem(withItemIdentifier: id, at: i) }
-            }
-            let wait = { (s: Double) in try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
-            let defaults = app.main.toolbarDefaultItemIdentifiers(tb)
-            for size in ["smallest", "screen"] {
-                setBar(defaults); await wait(0.3)
-                let m = win.minSize
-                win.setFrame(size == "smallest" ? NSRect(x: v.minX + 40, y: v.minY + 40, width: m.width, height: m.height) : v, display: true)
-                await wait(0.3)
-                state("\(size): before")
-                win.runToolbarCustomizationPalette(nil)
-                await wait(1.2)
-                state("\(size): sheet up")
-                for id in [NSToolbarItem.Identifier.flexibleSpace, .share, .more, .search] {
-                    if let i = tb.items.firstIndex(where: { $0.itemIdentifier == id }) { tb.removeItem(at: i) }
-                    state("\(size): took out \(id.rawValue), at once")
-                    await wait(0.5)
-                    state("\(size): took out \(id.rawValue)")
-                }
-                for id in [NSToolbarItem.Identifier.pin, .rename, .findInNote, .deleteNote, .flexibleSpace, .share, .more, .search] {
-                    tb.insertItem(withItemIdentifier: id, at: tb.items.count)
-                    state("\(size): put in \(id.rawValue), at once")
-                    await wait(0.5)
-                    state("\(size): put in \(id.rawValue)")
-                }
-                if let sheet = win.attachedSheet { win.endSheet(sheet) }
-                await wait(1.0)
-                state("\(size): done")
-            }
-            // The bar of the recording, made in the sheet, then Customize Toolbar… again and the default set back.
-            win.runToolbarCustomizationPalette(nil)
-            await wait(1.2)
-            for id in [NSToolbarItem.Identifier.flexibleSpace, .share, .more, .search, .pin, .rename, .findInNote, .deleteNote] {
-                if let i = tb.items.firstIndex(where: { $0.itemIdentifier == id }) { tb.removeItem(at: i) }
-                await wait(0.3)
-            }
-            if let i = tb.items.firstIndex(where: { $0.itemIdentifier == .sidebarTrackingSeparator }) {
-                tb.removeItem(at: i); tb.insertItem(withItemIdentifier: .sidebarTrackingSeparator, at: tb.items.count)
-            }
-            await wait(0.5)
-            state("recording's bar, sheet up")
-            if let sheet = win.attachedSheet { win.endSheet(sheet) }
-            await wait(1.0)
-            state("recording's bar, done")
-            let m = win.minSize
-            win.setFrame(NSRect(x: v.minX + 40, y: v.minY + 40, width: m.width, height: m.height), display: true)
-            await wait(0.3)
-            state("recording's bar, smallest")
-            win.runToolbarCustomizationPalette(nil)
-            await wait(1.2)
-            state("recording's bar, sheet again")
-            setBar(defaults)
-            await wait(0.5)
-            state("default set dragged back, sheet up")
-            if let sheet = win.attachedSheet { win.endSheet(sheet) }
-            await wait(1.0)
-            state("default set, done")
-        case "monkey":
-            await Monkey.run(Int(w[1]) ?? 100, seed: UInt64(w.count > 2 ? Int(w[2]) ?? 1 : 1), app)
         case "itemframes":
             // itemframes: each bar item's place on screen, top-left origin as posted mouse events take it
             guard let win = app.main.window, let tb = win.toolbar, let h = (win.screen ?? NSScreen.main)?.frame.maxY else { return }
@@ -522,25 +328,22 @@ import Carbon.HIToolbox
             }
             record(["items": r, "window": NSStringFromRect(win.frame), "screen": NSStringFromRect((win.screen ?? NSScreen.main)?.frame ?? .zero)])
         case "sbneed":
-            await Monkey.sidebarNeed(app)
+            await BarCheck.sidebarNeed(app)
         case "sbsweep":
-            await Monkey.sidebarSweep(app)
+            await BarCheck.sidebarSweep(app)
         case "barcheck":
-            await Monkey.barcheck(w.count > 1 ? String(rest) : "-", app)
-        case "tbadd":
-            // tbadd <id> <index>: an item put into the bar, as a drop from Customize Toolbar… puts it
-            app.main.window?.toolbar?.insertItem(withItemIdentifier: NSToolbarItem.Identifier(w[1]), at: Int(w[2]) ?? 2)
+            await BarCheck.barcheck(w.count > 1 ? String(rest) : "-", app)
         case "relayout":
             // relayout view|nudge: the bar asked to lay itself out again, by its view or by a point of width and back
             guard let win = app.main.window, let tb = win.toolbar else { return }
-            if w[1] == "view", let fv = win.contentView?.superview, let bar = Monkey.find(fv, "NSToolbarView") {
+            if w[1] == "view", let fv = win.contentView?.superview, let bar = BarCheck.find(fv, "NSToolbarView") {
                 bar.needsLayout = true; bar.layoutSubtreeIfNeeded()
             } else if w[1] == "nudge" {
                 let f = win.frame; var g = f; g.size.width += 1
                 win.setFrame(g, display: false); win.layoutIfNeeded(); win.setFrame(f, display: false); win.layoutIfNeeded()
             }
             try? await Task.sleep(nanoseconds: 300_000_000)
-            let o = Monkey.overflow(tb)
+            let o = BarCheck.overflow(tb)
             record(["relayout": w[1], "shown": o.shown, "wanted": o.wanted, "folded": o.searchFolded, "width": win.frame.width])
         case "unfold":
             // unfold: from the window as it is, wider point by point until the bar shows everything; then back to where it was
@@ -550,22 +353,24 @@ import Carbon.HIToolbox
             for d in 0...80 {
                 var f = f0; f.size.width += CGFloat(d); win.setFrame(f, display: true); win.layoutIfNeeded()
                 try? await Task.sleep(nanoseconds: 50_000_000)
-                let o = Monkey.overflow(tb); if o.shown >= o.wanted && !o.searchFolded { at = f.width; break }
+                let o = BarCheck.overflow(tb); if o.shown >= o.wanted && !o.searchFolded { at = f.width; break }
             }
             win.setFrame(f0, display: true); win.layoutIfNeeded()
             try? await Task.sleep(nanoseconds: 300_000_000)
-            let o = Monkey.overflow(tb)
+            let o = BarCheck.overflow(tb)
             record(["unfoldsAt": at, "from": f0.width, "backAtFromWidth": ["shown": o.shown, "wanted": o.wanted, "folded": o.searchFolded]])
         case "tomin":
             // tomin: the window set to its minimum
             if let win = app.main.window { win.setFrame(NSRect(x: 30, y: 109, width: win.minSize.width, height: win.minSize.height), display: true) }
-        case "sheet":
-            // sheet open|close: Customize Toolbar… opened, or closed with Done
-            guard let win = app.main.window else { return }
-            if w[1] == "open" { win.runToolbarCustomizationPalette(nil) } else if let s = win.attachedSheet { win.endSheet(s) }
+        case "gap":
+            // gap <label>: the longest the main thread went without answering since the last gap (the first starts the
+            // watch), seen from another thread
+            Watchdog.start()
+            record(["gap": w.count > 1 ? w[1] : "", "worstS": Watchdog.worst])
+            Watchdog.reset()
         case "idle":
             BarLayouts.window = app.main.window; BarLayouts.install()
-            let i = await Monkey.idle(settle: 0.5, look: Double(w[1]) ?? 3)
+            let i = await BarCheck.idle(settle: 0.5, look: Double(w[1]) ?? 3)
             record(["idleLayoutsPerS": i.layouts, "idleCPU": i.cpu])
         case "sidebar":
             // sidebar <width>|hide|show: the real window's sidebar, then what of the bar is visible

@@ -457,6 +457,8 @@ extension NSPasteboard.PasteboardType {
         menu.addItem(.separator())
         if !many { menu.addItem(withTitle: "Rename", action: #selector(renameClicked), keyEquivalent: "").target = self }
         menu.addItem(withTitle: "Copy", action: #selector(copyClicked), keyEquivalent: "").target = self
+        let texts = selectedNotes.map { $0.storage.string }.filter { !$0.isEmpty }
+        menu.addItem(Menus.shareItem(texts.isEmpty ? [] : [texts.joined(separator: "\n")]))
         menu.addItem(.separator())
         menu.addItem(withTitle: many ? "Delete Notes" : "Delete Note", action: #selector(deleteClicked), keyEquivalent: "").target = self
     }

@@ -5,14 +5,17 @@
 // Sort By in View with Manual (Reminders' word), the first nine notes in Window with ⌘1…⌘9, Keep on Top in Window (as
 // Notes 27 has it).
 import AppKit
+import ObjectiveC
 
-@MainActor final class Menus {
+@MainActor final class Menus: NSObject, NSMenuDelegate {
     private let noteItems: [NSMenuItem]
     private let windowMenu = NSMenu(title: "Window")
+    private let file = NSMenu(title: "File")
 
     init(app: App) {
         let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Merum"
         let main = NSMenu()
+        let file = self.file
 
         func item(_ title: String, _ action: Selector?, _ key: String = "", _ mods: NSEvent.ModifierFlags = .command, target: AnyObject? = nil, tag: Int = 0) -> NSMenuItem {
             let it = NSMenuItem(title: title, action: action, keyEquivalent: key)
@@ -49,12 +52,12 @@ import AppKit
         appMenu.addItem(item("Quit \(name)", #selector(NSApplication.terminate(_:)), "q"))
         top(appMenu)
 
-        // File
-        let file = NSMenu(title: "File")
+        // File. Share as Apple Notes' File menu has it, made for what is picked each time the menu opens (menuNeedsUpdate).
         file.addItem(item("New Note", #selector(MainWindow.newNote(_:)), "n"))
         file.addItem(item("Close", #selector(NSWindow.performClose(_:)), "w"))
         file.addItem(.separator())
         file.addItem(item("Save…", #selector(MainWindow.saveNote(_:)), "s"))
+        file.addItem(Menus.shareItem([]))
         file.addItem(.separator())
         // Apple Notes' File menu has Pin Note with no key; its title follows what it acts on (MainWindow.pinTitle).
         file.addItem(item("Pin Note", #selector(MainWindow.pinNotes(_:))))
@@ -122,7 +125,6 @@ import AppKit
         view.addItem(.separator())
         view.addItem(item("Hide Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]))
         view.addItem(item("Notes List", #selector(MainWindow.showNotesList(_:)), "l"))
-        view.addItem(item("Customize Toolbar…", #selector(NSWindow.runToolbarCustomizationPalette(_:))))
         view.addItem(.separator())
         view.addItem(item("Zoom In", #selector(MainWindow.zoomIn(_:)), "+"))
         // ⌘= is the same key as ⌘+ without ⇧ on most layouts: it zooms in too, unseen, as in Safari.
@@ -157,9 +159,32 @@ import AppKit
         NSApp.helpMenu = help
 
         NSApp.mainMenu = main
+        super.init()
+        file.delegate = self
     }
 
-    /// Sort By, for the View menu and the toolbar's «…» menu. Dates read Newest First / Oldest First (Notes), titles
+    /// The system's Share item (its own title and services) for these texts; dimmed when there is nothing to share.
+    static func shareItem(_ items: [Any]) -> NSMenuItem {
+        let picker = NSSharingServicePicker(items: items)
+        let it = picker.standardShareMenuItem
+        // The item holds its picker: its target is weak, and on macOS 13 the picker is the target and nothing else keeps it
+        // (the item came disabled, its target gone, measured in the test machine 2026-12-10).
+        objc_setAssociatedObject(it, &Menus.pickerKey, picker, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        it.identifier = shareID
+        if items.isEmpty { it.isEnabled = false; it.action = nil }
+        return it
+    }
+    static let shareID = NSUserInterfaceItemIdentifier("share")
+    nonisolated(unsafe) private static var pickerKey: UInt8 = 0
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === file, let i = file.items.firstIndex(where: { $0.identifier == Self.shareID }) else { return }
+        let items = (NSApp.delegate as? App)?.main.shareItems ?? []
+        file.removeItem(at: i)
+        file.insertItem(Self.shareItem(items), at: i)
+    }
+
+    /// Sort By, for the View menu. Dates read Newest First / Oldest First (Notes), titles
     /// Ascending / Descending (Reminders); only the pair that fits the sort shows, and none for Manual, which has no
     /// direction (MainWindow.validateMenuItem).
     static func sortMenu() -> NSMenu {

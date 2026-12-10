@@ -240,23 +240,24 @@ Keep both objects alive (the library holds them weakly).
   look), and any other window of the app floats too when it becomes key. `window.swift` the window: first size
   926 x 606 (TextEdit's 98 x 32 characters in 13 pt SF, sidebar 241; cut to a smaller screen's visible area), the
   minimum measured, not set: `sizer.swift` lays a copy of the bar out in a window never shown until a button would go
-  into the » overflow or Search would fold to its magnifier (645 pt wide on macOS 27, 707 on 13: the last point of the search plus one, a fit that holds reached from a narrower and from a wider window), counting only
+  into the » overflow or Search would fold to its magnifier (the fixed bar: 563 x 352 pt on macOS 27, 607 x 356 on 13, measured 2026-12-10; the last point of the search plus one, a fit that holds reached from a narrower and from a wider window), counting only
   what the bar shows at its widest, and how much more the note's part needs beside a wider sidebar (a third of a point a
   point on macOS 13 and 27: the sidebar is never dragged wider than leaves it), kept in the defaults with the bar's items and the system it was measured on, cut to the screen's visible
-  area, measured again on every change of the bar (added, removed, or moved: a ⌘-drag tells the delegate nothing, so the bar's autosaved order in the defaults is watched) and when Customize Toolbar… closes, where a larger minimum waits; `trial barsweep` checks all 4,605 bars of the palette (every subset, random orders, repeated spaces, the edge cases); one minimum with the sidebar shown or hidden (the
+  area; one minimum with the sidebar shown or hidden (the
   window never changes size when the sidebar comes or goes, as Notes and Finder), sidebar 182-360 pt and never wider
   than the window leaves beside the narrowest whole note. The system's window moves (tiles, Center, Fill, Return to
   Previous Size, drag out) are the window manager's and AppKit's own, with the frame autosave carrying the tiling
-  state; nothing of ours sets the frame while they run. Toolbar: sidebar, New Note, Share, «…», Search. Its start is
-  fixed: the sidebar button and the sidebar's tracking separator can't be moved or taken out and nothing goes before
-  the separator (`toolbarImmovableItemIdentifiers`, `toolbar(_:itemIdentifier:canBeInsertedAt:)`, macOS 13+); a stored
-  bar unlike that is repaired at launch and after any change, a turn later, never inside AppKit's own change, and never
-  left with nothing after the separator (a flexible space goes there). On macOS 27 any item before the separator made
-  the bar lay itself out on every display cycle (50-90 % CPU idle, wiggling), and a bar with nothing over the note made
-  Customize Toolbar… throw as it opened (no sheet, ever again for that bar): his two bars of 2026-11-27 did both. After
-  every change of the bar its title bar views are laid out again (AppKit decides » and Search's fold only when the width
-  changes). `trial monkey` (mac/monkey.swift) is the check: random sheet, ⌘-drag, resize and
-  sidebar actions, at rest no layout of the bar, CPU ~0, the right-click menu, nothing in » at the minimum.
+  state; nothing of ours sets the frame while they run. Toolbar: one fixed set (owner's decision 2026-12-10): sidebar
+  button, the sidebar's tracking separator, then the note's name (the title), New Note, Search (`MainWindow.barItems`).
+  No customisation and no display-mode menu (`allowsUserCustomization` false; `allowsDisplayModeCustomization` false
+  on macOS 15+, where AppKit would offer Icon and Text even with customisation off; before 15 it offers it only with
+  customisation on); nothing autosaved, and the configuration older builds autosaved (`NSToolbar Configuration Merum`)
+  is deleted at launch. Nothing goes before the tracking separator: on macOS 27 an item there made the bar lay itself out
+  on every display cycle (50-90 % CPU idle). Share, Pin, Rename, Save…, Sort By and Delete are in the menu bar and the
+  list's right-click menu; Share is the system's `NSSharingServicePicker.standardShareMenuItem`, made each time File or
+  the right-click menu opens, the item holding its picker (on macOS 13 the picker is its only, weak, target).
+  `trial barcheck` (mac/barcheck.swift) checks the bar at rest: the fixed items, nothing in », no right-click menu, no
+  idle layout, CPU ~0.
   `sidebar.swift` the list (two-line rows as Apple Notes, «Pinned» and «Notes» groups that scroll with the rows,
   selection, rename, drag inside a group, delete, copy, search, animated rows: a row that goes fades out and the rows
   below slide up, a moved row slides, but a row that comes lands at once with every row snapped to its place, a slide

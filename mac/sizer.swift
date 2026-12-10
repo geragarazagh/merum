@@ -6,10 +6,9 @@
 // plays no part.
 //
 // What counts as «the whole bar» is what the bar shows when the window is as wide as the search goes, not every item it
-// holds. Before 2026-11-27 an item could be put before the sidebar's tracking separator, into the part of the bar as wide
-// as the sidebar, where no window width brought it back from the overflow (the bar [sidebar button, New Note, tracking
-// separator] made a minimum of 2400 pt on a 1728 pt screen); the bar's start is fixed now (window.swift, fixedItems),
-// and the rule stays for whatever a later system lays out differently.
+// holds: an item AppKit keeps in the overflow at any width (as one before the sidebar's tracking separator was, 2026-11-27,
+// making a minimum of 2400 pt) is not waited for, whatever a later system lays out differently. The bar itself is one
+// fixed set since 2026-12-10 (window.swift, barItems); it is still measured, not assumed, for other systems and text sizes.
 import AppKit
 
 @MainActor final class Sizer: NSObject, NSToolbarDelegate {
@@ -34,8 +33,8 @@ import AppKit
         guard let main, let bar = main.window?.toolbar else { return Need(editor: 360, height: 332) }
         let key = "windowMinimum"   // nosemgrep (the name of a settings key, not a secret)
         let os = ProcessInfo.processInfo.operatingSystemVersion
-        // «3»: measures kept before the sidebar's own share was measured (2026-11-27) are taken again.
-        let signature = "3 | " + bar.items.map(\.itemIdentifier.rawValue).joined(separator: ",")
+        // «4»: measures kept by the customisable bar's builds (before 2026-12-10) are taken again.
+        let signature = "4 | " + bar.items.map(\.itemIdentifier.rawValue).joined(separator: ",")
             + " | \(os.majorVersion).\(os.minorVersion).\(os.patchVersion) | \(NSFont.systemFontSize) \(NSFont.smallSystemFontSize)"
         if let kept = UserDefaults.standard.dictionary(forKey: key), kept["signature"] as? String == signature,
            let e = kept["editor"] as? Double, let h = kept["height"] as? Double, Self.sane(e, h),
@@ -149,8 +148,7 @@ import AppKit
     private func twin(_ items: [NSToolbarItem.Identifier]) -> NSWindow {
         if let window, ids == items { return window }
         ids = items
-        // Another set of items: the same copy, its bar given the new items as Customize Toolbar… gives them (a window per
-        // set piled up: thousands of sets in the trial, each one slower than the last).
+        // Another set of items (a later build's bar): the same copy, its bar given the new items one by one.
         if let window, let tb = window.toolbar {
             while !tb.items.isEmpty { tb.removeItem(at: 0) }
             for (i, id) in items.enumerated() { tb.insertItem(withItemIdentifier: id, at: i) }
@@ -192,8 +190,8 @@ import AppKit
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { ids }
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        // The main window's own items as it makes them for the Customize palette (flag false): the same look and size,
-        // tied to nothing of the window's (its search and its «…» menu stay the bar's).
+        // The main window's own items, made with flag false: the same look and size, tied to nothing of the window's (its
+        // search stays the bar's).
         guard let main, let bar = main.window?.toolbar else { return nil }
         return main.toolbar(bar, itemForItemIdentifier: id, willBeInsertedIntoToolbar: false)
     }
