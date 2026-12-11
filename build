@@ -3,17 +3,33 @@
 # Xcode project (dev/apps.md, «Common to every app»).
 # Works with the Command Line Tools alone for an ad hoc local build (no Assets.car: the icon is packed by iconutil);
 # full Xcode in /Applications is used for the icon (actool, Icon Composer) and is required for a Developer ID build.
-# SIGN_ID="Developer ID Application: …" ./build signs with that certificate; ad hoc otherwise. Signed by the team that
+# SIGN_ID="Developer ID Application: …" ./build signs with that certificate; ad hoc otherwise.
+# STORE=1 ./build makes the Mac App Store edition in store/: sandboxed, no Sparkle, no merum-cli (-D APPSTORE), signed
+# «Apple Distribution» with Merum-MAS.provisionprofile (kept beside this script, out of git) and packed into
+# store/Merum.pkg signed «3rd Party Mac Developer Installer», ready for upload (dev/merum.md, «Mac App Store»). Signed by the team that
 # owns the iCloud container (and with Merum.provisionprofile beside this script), the app carries iCloud; built by
 # anyone else it simply keeps its notes on that Mac.
 set -e
 cd "${0:A:h}"
 # The version changes per release, not per build (dev/apps.md, «Version numbers»).
-name=Merum version=0.5 min=13.0
+name=Merum version=0.6 min=13.0
+# The Mac App Store's build number: one more for every upload of the same version (the store refuses a number twice).
+store_build=1
 id=com.geragaraza.${(L)name} app=$name.app team=4PWXU4KC48
 # A test copy beside the real one (TEST=1, ad hoc only): its own id and name, so it shares no settings with an installed
 # Merum, runs while it runs, and never syncs.
 [ -n "${TEST:-}" ] && { id=$id.test; app="$name Test.app"; }
+store=${STORE:-}
+if [ -n "$store" ]; then
+  [ -n "${TEST:-}" ] && { echo "STORE and TEST don't mix"; exit 1; }
+  # SIGN_ID=- gives an ad hoc copy of the edition for the test machines: the same sandbox, without iCloud (only the
+  # store's signature carries it), no package.
+  SIGN_ID=${SIGN_ID:-"Apple Distribution: Herman Harazha ($team)"}
+  [ "$SIGN_ID" = - ] || [[ "$SIGN_ID" == "Apple Distribution: "*"($team)" ]] || { echo "STORE=1 signs with this team's Apple Distribution certificate (or - for a test copy)"; exit 1; }
+  [ "$SIGN_ID" = - ] || [ -f $name-MAS.provisionprofile ] || { echo "$name-MAS.provisionprofile missing (the Mac App Store profile)"; exit 1; }
+  mkdir -p store; app=store/$name.app
+fi
+bundle_version=$version; [ -n "$store" ] && bundle_version=$store_build
 xc=${XCODE_CONTENTS:-/Applications/Xcode.app/Contents}
 has_xcode=0; [ -d "$xc/Developer" ] && [ -x "$xc/Applications/Icon Composer.app/Contents/Executables/ictool" ] && has_xcode=1
 if [ -n "${SIGN_ID:-}" ] && [ "$SIGN_ID" != - ] && [ $has_xcode -eq 0 ]; then
@@ -41,19 +57,22 @@ if [ ! -d vendor/Sparkle.framework ]; then
 fi
 [ "$(treesha vendor/Sparkle.framework)" = $sparkle_tree ] || { echo "vendor/Sparkle.framework is not what the pinned download unpacks to: delete it and build again"; exit 1; }
 sp=$app/Contents/Frameworks/Sparkle.framework
+if [ -z "$store" ]; then
 ditto vendor/Sparkle.framework "$sp"
 rm -rf "$sp"/{XPCServices,Headers,PrivateHeaders,Modules} "$sp"/Versions/B/{XPCServices,Headers,PrivateHeaders,Modules}
 for b in Sparkle Autoupdate Updater.app/Contents/MacOS/Updater; do
   lipo "$sp/Versions/B/$b" -thin arm64 -output $tmp/thin && cp $tmp/thin "$sp/Versions/B/$b"
 done
+fi
 
 # The core and the Mac app. Trials (mac/trial.swift: scripted checks with --data and --trial) only in an ad hoc build.
 # FORCE_TRIALS=1 adds them to a signed build too, for a check of iCloud by script; such a build is never released.
 [ "${SIGN_ID:--}" = - ] || [ -n "${FORCE_TRIALS:-}" ] && trials=(-D TRIALS) || trials=()
 sources=(shared/*.swift mac/*.swift)
 sources=(${sources:#mac/icon.swift})
+if [ -n "$store" ]; then edition=(-D APPSTORE); linkage=(); else edition=(); linkage=(-F vendor -framework Sparkle); fi
 # An explicit minimum: by default swiftc targets this Mac's macOS and every older system refuses the result.
-swiftc -O -wmo -target arm64-apple-macos$min -module-name $name $trials -F vendor -framework Sparkle \
+swiftc -O -wmo -target arm64-apple-macos$min -module-name $name $trials $edition $linkage \
   -licucore -Xlinker -rpath -Xlinker @executable_path/../Frameworks -o "$app/Contents/MacOS/$name" $sources
 
 # App icon, Apple's way (dev/apps.md, «Icons, light and dark»): mac/icon.swift writes the whole Icon Composer document
@@ -100,18 +119,22 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleLocalizations</key><array><string>en</string></array>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
-<key>CFBundleVersion</key><string>$version</string>
+<key>CFBundleVersion</key><string>$bundle_version</string>
 <key>NSHumanReadableCopyright</key><string>Herman Harazha</string>
 <key>LSUIElement</key><true/>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>LSMinimumSystemVersion</key><string>$min</string>
 <key>NSQuitAlwaysKeepsWindows</key><false/>
+<key>ITSAppUsesNonExemptEncryption</key><false/>
+$([ -n "$store" ] || cat <<SU
 <key>SUFeedURL</key><string>https://github.com/geragarazagh/${(L)name}/releases/latest/download/appcast.xml</string>
 <key>SUPublicEDKey</key><string>URlTczL/bZGecdDnRO3qHJgOYtOCe5FOPhKetm3FNqY=</string>
 <key>SURequireSignedFeed</key><true/>
 <key>SUVerifyUpdateBeforeExtraction</key><true/>
 <key>SUEnableAutomaticChecks</key><true/>
 <key>SUAllowsAutomaticUpdates</key><false/>
+SU
+)
 </dict></plist>
 PLIST
 
@@ -119,7 +142,9 @@ PLIST
 # (the app menu's Services, the About panel) English too.
 mkdir "$app/Contents/Resources/en.lproj"
 for f in LICENSE THIRD-PARTY-LICENSES.md; do [ -f $f ] && cp $f "$app/Contents/Resources/"; done
-[ -f skills/merum/SKILL.md ] && cp skills/merum/SKILL.md "$app/Contents/Resources/SKILL.md"
+[ -z "$store" ] && [ -f skills/merum/SKILL.md ] && cp skills/merum/SKILL.md "$app/Contents/Resources/SKILL.md"
+# Apple's privacy manifest: the reasons for the APIs it lists (defaults, file dates); nothing collected or tracked.
+cp mac/PrivacyInfo.xcprivacy "$app/Contents/Resources/"
 
 # Open at Login (dev/apps.md, «Open at Login»): an agent in the bundle passes --login; that copy only starts the app
 # with `open -g … --background` and exits, so a login start shows no window and unregistering never kills the app.
@@ -143,7 +168,27 @@ PLIST
 # Xcode, kept beside this script, out of git; dev/release.md, «iCloud in a Developer ID app»). A Developer ID app
 # talks to CloudKit's production environment, so it says so.
 cloud=
-if [[ "${SIGN_ID:-}" == *"($team)"* ]]; then
+if [ -n "$store" ] && [ "$SIGN_ID" = - ]; then
+  cloud="<key>com.apple.security.app-sandbox</key><true/>
+<key>com.apple.security.network.client</key><true/>
+<key>com.apple.security.files.user-selected.read-write</key><true/>
+<key>com.apple.security.files.bookmarks.app-scope</key><true/>"
+elif [ -n "$store" ]; then
+  # The Mac App Store edition: the App Sandbox with what Merum needs inside it: iCloud (through cloudd; network.client
+  # for CloudKit's asset transfers), a folder the person picks for Save To kept as an app-scope bookmark.
+  cp $name-MAS.provisionprofile "$app/Contents/embedded.provisionprofile"
+  cloud="<key>com.apple.security.app-sandbox</key><true/>
+<key>com.apple.security.network.client</key><true/>
+<key>com.apple.security.files.user-selected.read-write</key><true/>
+<key>com.apple.security.files.bookmarks.app-scope</key><true/>
+<key>com.apple.application-identifier</key><string>$team.$id</string>
+<key>com.apple.developer.team-identifier</key><string>$team</string>
+<key>com.apple.developer.icloud-container-identifiers</key><array><string>iCloud.$id</string></array>
+<key>com.apple.developer.icloud-services</key><array><string>CloudKit</string></array>
+<key>com.apple.developer.icloud-container-environment</key><string>Production</string>
+<key>com.apple.developer.aps-environment</key><string>production</string>
+<key>com.apple.developer.ubiquity-kvstore-identifier</key><string>$team.$id</string>"
+elif [[ "${SIGN_ID:-}" == *"($team)"* ]]; then
   [ -f $name.provisionprofile ] || { echo "$name.provisionprofile missing: a signed build without it would not sync"; exit 1; }
   cp $name.provisionprofile "$app/Contents/embedded.provisionprofile"
   cloud="<key>com.apple.application-identifier</key><string>$team.$id</string>
@@ -169,6 +214,12 @@ PLIST
 # (Sparkle's own instructions). An ad hoc build has no team, so dyld refuses the framework under library validation;
 # only that build turns it off.
 sign=${SIGN_ID:--}; stamp=(); [ "$sign" = - ] || stamp=(--timestamp)
-for p in "$sp/Versions/B/Autoupdate" "$sp/Versions/B/Updater.app" "$sp"; do codesign -f -s "$sign" $stamp --options runtime "$p"; done
+[ -n "$store" ] || for p in "$sp/Versions/B/Autoupdate" "$sp/Versions/B/Updater.app" "$sp"; do codesign -f -s "$sign" $stamp --options runtime "$p"; done
+[ -n "$store" ] && rmdir "$app/Contents/Frameworks"
 codesign -f -s "$sign" $stamp --options runtime --entitlements $tmp/e.plist --identifier $id "$app"
+if [ -n "$store" ] && [ "$sign" != - ]; then
+  rm -f store/$name.pkg
+  productbuild --component "$app" /Applications --sign "3rd Party Mac Developer Installer: Herman Harazha ($team)" store/$name.pkg >/dev/null
+  echo "store/$name.pkg: $version ($store_build)"
+fi
 echo Done

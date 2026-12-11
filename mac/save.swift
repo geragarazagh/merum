@@ -5,10 +5,39 @@ import UniformTypeIdentifiers
 
 @MainActor enum Saver {
     /// The folder chosen once, or nil for Ask Each Time.
+    #if APPSTORE
+    // Sandboxed: the folder the person chose is kept as a security-scoped bookmark and opened for the app's lifetime
+    // (com.apple.security.files.bookmarks.app-scope); a path alone would be refused after a relaunch.
+    private static var opened: URL?
+    static var folder: URL? {
+        get {
+            if let opened { return opened }
+            guard let data = UserDefaults.standard.data(forKey: "saveFolderBookmark") else { return nil }
+            var stale = false
+            guard let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope, bookmarkDataIsStale: &stale),
+                  url.startAccessingSecurityScopedResource() else { return nil }
+            if stale, let fresh = try? url.bookmarkData(options: .withSecurityScope) {
+                UserDefaults.standard.set(fresh, forKey: "saveFolderBookmark")
+            }
+            opened = url
+            return url
+        }
+        set {
+            opened?.stopAccessingSecurityScopedResource()
+            opened = nil
+            if let url = newValue, let data = try? url.bookmarkData(options: .withSecurityScope) {
+                UserDefaults.standard.set(data, forKey: "saveFolderBookmark")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "saveFolderBookmark")
+            }
+        }
+    }
+    #else
     static var folder: URL? {
         get { UserDefaults.standard.string(forKey: "saveFolder").map { URL(fileURLWithPath: $0, isDirectory: true) } }
         set { UserDefaults.standard.set(newValue?.path, forKey: "saveFolder") }
     }
+    #endif
 
     /// The note's name as a file name: «/» and «:» are the only characters macOS refuses in a name; a leading dot would
     /// hide the file.

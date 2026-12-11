@@ -11,3 +11,6 @@ Merum Test.app/
 # The iPhone project and what ios/make generates for it (icon document, Info.plist, entitlements; project.yml is the source).
 ios/Merum.xcodeproj/
 ios/gen/
+# The Mac App Store edition (STORE=1 ./build): its profile, out of git, and what it builds.
+Merum-MAS.provisionprofile
+store/

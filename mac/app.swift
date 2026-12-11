@@ -43,7 +43,9 @@ import AppKit
             hotKey.register(.standard)
         }
         _ = Updates.shared   // starts the daily check
+        #if !APPSTORE
         server = CommandServer(app: self)
+        #endif
         // iCloud only in a build that carries the CloudKit entitlement (without it CKContainer stops the process).
         if Sync.available {
             let s = Sync(library: library, database: CloudKitDatabase())

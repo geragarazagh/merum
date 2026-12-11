@@ -30,7 +30,12 @@ final class AppIconView: NSImageView {
     private let login = NSSwitch()
     weak var app: App?
 
-    static let width: CGFloat = 340, height: CGFloat = 382
+    #if APPSTORE
+    // No Check for Updates in the Mac App Store edition: the header comes down into its row.
+    static let width: CGFloat = 340, height: CGFloat = 350, header: CGFloat = -32
+    #else
+    static let width: CGFloat = 340, height: CGFloat = 382, header: CGFloat = 0
+    #endif
 
     init(app: App) {
         self.app = app
@@ -131,6 +136,7 @@ final class AppIconView: NSImageView {
         recorder.onRecord = { s in refusal(s) }
         v.addSubview(recorder)
 
+        #if !APPSTORE
         let updates = NSButton(title: "Check for Updates…", target: Updates.shared, action: #selector(Updates.check))
         updates.bezelStyle = .rounded
         updates.controlSize = .small
@@ -139,12 +145,14 @@ final class AppIconView: NSImageView {
         updates.sizeToFit()
         updates.frame.origin = NSPoint(x: (W - updates.frame.width) / 2, y: 210)
         v.addSubview(updates)
+        #endif
 
+        let H = Self.header
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        _ = text(version, .systemFont(ofSize: 11), .secondaryLabelColor, NSRect(x: M, y: 242, width: W - 2 * M, height: 14), .center)
+        _ = text(version, .systemFont(ofSize: 11), .secondaryLabelColor, NSRect(x: M, y: 242 + H, width: W - 2 * M, height: 14), .center)
         let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Merum"
-        _ = text(name, .boldSystemFont(ofSize: 15), .labelColor, NSRect(x: M, y: 258, width: W - 2 * M, height: 20), .center)
-        v.addSubview(AppIconView(frame: NSRect(x: (W - 64) / 2, y: 284, width: 64, height: 64)))
+        _ = text(name, .boldSystemFont(ofSize: 15), .labelColor, NSRect(x: M, y: 258 + H, width: W - 2 * M, height: 20), .center)
+        v.addSubview(AppIconView(frame: NSRect(x: (W - 64) / 2, y: 284 + H, width: 64, height: 64)))
     }
 
     func show() {
@@ -205,7 +213,9 @@ final class AppIconView: NSImageView {
             p.canCreateDirectories = true
             p.allowsMultipleSelection = false
             p.prompt = "Choose"
-            p.directoryURL = Saver.folder ?? FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+            // The person's own Desktop (in the sandbox the system's lookup gives the container's).
+            let home = getpwuid(getuid()).flatMap { String(validatingCString: $0.pointee.pw_dir) } ?? NSHomeDirectory()
+            p.directoryURL = Saver.folder ?? URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent("Desktop")
             p.beginSheetModal(for: panel) { [weak self] r in
                 MainActor.assumeIsolated {
                     if r == .OK, let url = p.url { Saver.folder = url }

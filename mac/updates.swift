@@ -18,6 +18,15 @@
 //   they are removed at the next launch, only when no file is left in them.
 
 import AppKit
+
+#if APPSTORE
+/// The Mac App Store edition: the store updates the app, so there is no Sparkle and no Check for Updates.
+@MainActor final class Updates: NSObject {
+    static let shared = Updates()
+    @objc func check() {}
+    func appOpened() {}
+}
+#else
 import Sparkle
 
 extension URLSessionConfiguration {
@@ -70,3 +79,4 @@ extension URLSessionConfiguration {
         MainActor.assumeIsolated { waiting = false }
     }
 }
+#endif
