@@ -84,9 +84,12 @@ extension NSToolbarItem.Identifier {
         w.isRestorable = false
         w.tabbingMode = .disallowed
         w.titleVisibility = .visible
-        // Over every window of the Space it is called to, full-screen apps included; it never takes a Space of its own,
-        // so it never goes full screen either (the green button and ⌃⌘F fill the screen instead, as Fill does).
-        w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .fullScreenNone]
+        // Over every window of the Space it is called to, full-screen apps included, without leaving that Space. No
+        // .fullScreenNone beside .fullScreenAuxiliary: with both, macOS keeps the window out of another app's full-screen
+        // Space and slides to a desktop to show it (his recording 2026-12-11; measured in mac-27, full-screen TextEdit:
+        // with it the Space switched, without it the window comes over TextEdit and the Space stays). The window still
+        // never goes full screen itself: an auxiliary window's green button is Zoom (AX: AXZoomButton), as before.
+        w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         let tb = NSToolbar(identifier: "Merum")
         tb.delegate = self
         tb.displayMode = .iconOnly
@@ -441,7 +444,7 @@ extension NSToolbarItem.Identifier {
     // MARK: toolbar
     // One fixed set, his own bar of 2026-11-27 and his decision of 2026-12-10 (dev/rules.md section 3, the card): the
     // sidebar button over the list, then the note's name (the window's title), New Note and Search over the note. Share,
-    // Pin, Rename, Save…, Sort By and Delete live in the menu bar and the list's right-click menu, as in Apple Notes.
+    // Pin, Rename and Delete live in the list's right-click menu, Save… and Sort By in the unseen menus (their keys).
 
     /// The sidebar button over the list and the sidebar's tracking separator first: an item before the separator made
     /// AppKit lay the bar out on every display cycle on macOS 27 (50-90 % of a core idle, his «шевелится», 2026-11-27).

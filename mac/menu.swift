@@ -1,4 +1,4 @@
-// The menu bar, shown while the window is (the app is a regular app then; App.show). Apple Notes' menus on macOS 27.2
+// The menus: never shown as a menu bar (Merum is an accessory app, app.swift), kept for their key equivalents. Apple Notes' menus on macOS 27.2
 // are the model, item for item, minus what a plain-text app has no use for (formatting, attachments, folders, links,
 // tables, checklists); every name is Apple's own English. What only Merum has goes where Apple puts the like of it:
 // Rename in Edit (as Notes), the text size in View as Zoom In / Zoom Out / Actual Size (Notes' and Safari's words),

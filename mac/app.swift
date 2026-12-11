@@ -1,6 +1,8 @@
-// The app: one window called and sent away by a global hot key. While the window is shown Merum is a regular app with
-// a Dock icon and its full menu bar; hidden, it is an accessory app with neither, and never a menu bar icon
-// (dev/merum.md). The hot key brings the window to the Space in use, over every window including a full-screen app's,
+// The app: one window called and sent away by a global hot key. Always an accessory app: no Dock icon, no menu bar of
+// its own, never a menu bar icon (dev/merum.md, his word 2026-12-11: until then a Dock icon came and went with the
+// window at every press). The menus stay in NSApp.mainMenu, unseen, so their key equivalents work. The hot key brings
+// the window to the Space in use, over every window including a full-screen app's, without leaving that Space (window.swift,
+// collectionBehavior),
 // focused on the last open note with the caret where it was; pressed again while Merum is in front, it hides and the
 // app that was in front before gets the focus back (the red button, ⌘W and ⌘H do the same).
 import AppKit
@@ -77,7 +79,7 @@ import AppKit
                 if MainWindow.keepOnTop && w.level < .floating { w.level = .floating }
             }
         }
-        if background { NSApp.setActivationPolicy(.accessory) } else { show() }
+        if !background { show() }
         EditorController.warmLanguages()
         #if TRIALS
         // With --trace: a heartbeat from the main thread every 50 ms; a gap over 150 ms is written down as a stall, and a
@@ -131,14 +133,11 @@ import AppKit
     func show() {
         guard let w = main.window else { return }
         shown = true
-        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         if w.isMiniaturized { w.deminiaturize(nil) }
-        // Back at the frame it was hidden at. While Merum is hidden it has no Dock icon, the Dock gets shorter, and the
-        // window manager refits a tiled window to the taller usable area; on the show the icon comes back a moment after
-        // the window, and the window manager refitted it again: the window came up 1-2 pt off for ~0.4 s (measured on
-        // macOS 26.6, 797 → 795 while hidden, shown at 795, 797 again 0.4 s later). Put back first, it shows at the
-        // frame it ends at. Not when the screens changed meanwhile (the frame no longer on a screen).
+        // Back at the frame it was hidden at, so nothing the window manager did to it meanwhile shows (a tiled window was
+        // refitted while hidden, measured on macOS 26.6 when the app still had a Dock icon). Not when the screens changed
+        // meanwhile (the frame no longer on a screen).
         if !w.isVisible, let f = hiddenFrame, f != w.frame, NSScreen.screens.contains(where: { $0.frame.contains(f) }) {
             w.setFrame(f, display: false)
         }
@@ -218,7 +217,6 @@ import AppKit
         settings?.panel.orderOut(nil)
         hiddenFrame = main.window?.frame
         main.window?.orderOut(nil)
-        NSApp.setActivationPolicy(.accessory)
     }
 
     @objc func showSettings(_ sender: Any?) {

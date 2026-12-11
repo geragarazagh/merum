@@ -229,8 +229,8 @@ Keep both objects alive (the library holds them weakly).
 
 ## The Mac app (mac/)
 
-- `main.swift` entry (`--login`, `--background`, merum-cli, one copy at a time); `app.swift` show and hide (regular
-  app with Dock icon and menus while the window shows, accessory when hidden; `NSApp.hide` hands the focus back; sync
+- `main.swift` entry (`--login`, `--background`, merum-cli, one copy at a time); `app.swift` show and hide (always
+  an accessory app: no Dock icon, no visible menu bar, the menus kept for their keys; `NSApp.hide` hands the focus back; sync
   foreground on show, off on hide). A press that lands during a Space switch is made good: for 1.6 s the window is
   brought onto the Space in use if it was left off it, and the activation is asked again only when a Space switch ends
   after the press, never on a timer (a second request landed after the person's click elsewhere and took the focus);
@@ -290,7 +290,7 @@ Keep both objects alive (the library holds them weakly).
 - Font: the system font (San Francisco). Text size steps 50, 75, 100, 125, 150, 175, 200, 250, 300 %, lines rewrapped
   at every step; ⌘+ ⌘− ⌘0.
 - The window (Mac) appears and hides on one global hot key the person chooses, over every window including
-  full-screen apps; Dock icon and menu bar only while the window is shown; never a menu bar icon.
+  full-screen apps, without leaving their Space; no Dock icon, no menu bar of its own, never a menu bar icon.
 - Selection and accent colours are the person's own from System Settings.
 - Interface text in English only; system terms copied from macOS's and iOS's English strings.
 - No network besides iCloud and Sparkle's update check (Mac).

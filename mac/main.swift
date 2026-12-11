@@ -43,7 +43,7 @@ MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = App(library: library, background: args.contains("--background"))
     app.delegate = delegate
-    // Accessory until the window shows (App.show makes it regular): no Dock icon flashes for a background start.
+    // Accessory for good (app.swift says why).
     app.setActivationPolicy(.accessory)
     withExtendedLifetime(delegate) { app.run() }
 }
