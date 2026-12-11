@@ -6,6 +6,7 @@ import AppKit
 extension NSToolbarItem.Identifier {
     static let newNote = NSToolbarItem.Identifier("newNote")
     static let search = NSToolbarItem.Identifier("search")
+    static let listOptions = NSToolbarItem.Identifier("listOptions")
 }
 
 @MainActor final class MainWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation,
@@ -442,13 +443,17 @@ extension NSToolbarItem.Identifier {
     }
 
     // MARK: toolbar
-    // One fixed set, his own bar of 2026-11-27 and his decision of 2026-12-10 (dev/rules.md section 3, the card): the
-    // sidebar button over the list, then the note's name (the window's title), New Note and Search over the note. Share,
-    // Pin, Rename and Delete live in the list's right-click menu, Save… and Sort By in the unseen menus (their keys).
+    // One fixed set, his own bar of 2026-11-27 and his decisions of 2026-12-10 and 12-11 (dev/rules.md section 3, the
+    // card): the sidebar button over the list, then the note's name (the window's title), New Note, the «…» (Sort By:
+    // Merum has no menu bar, app.swift, so the sort needs a button) and Search over the note. Share, Pin, Rename and
+    // Delete live in the list's right-click menu; Save… and the rest in the unseen menus (their keys).
 
-    /// The sidebar button over the list and the sidebar's tracking separator first: an item before the separator made
-    /// AppKit lay the bar out on every display cycle on macOS 27 (50-90 % of a core idle, his «шевелится», 2026-11-27).
-    static let barItems: [NSToolbarItem.Identifier] = [.toggleSidebar, .sidebarTrackingSeparator, .newNote, .search]
+    /// Nothing over the list but the sidebar button, the tracking separator right after it. Any other item there (the
+    /// «…» with or without a flexible space before it, measured 2026-12-11 in mac-27) makes AppKit lay the bar out on
+    /// every display cycle near the window's minimum (53-60 passes a second, 88 % of a core idle, the search folded to its
+    /// magnifier at every sidebar width; first seen 2026-11-27, his «шевелится»). Over the note it is clean: 0 passes,
+    /// the search whole at every sidebar width, the minimum 601 pt instead of 563.
+    static let barItems: [NSToolbarItem.Identifier] = [.toggleSidebar, .sidebarTrackingSeparator, .newNote, .listOptions, .search]
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { Self.barItems }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { Self.barItems }
@@ -462,6 +467,16 @@ extension NSToolbarItem.Identifier {
             item.isBordered = true
             item.target = self
             item.action = #selector(newNote(_:))
+            return item
+        case .listOptions:
+            // As Apple Notes 27's «…»: a pull-down of how the list shows. Merum's list has one such choice, so the sort is
+            // the menu itself, under a «Sort By» heading, one click instead of a submenu's two.
+            let item = NSMenuToolbarItem(itemIdentifier: id)
+            item.label = "Sort By"; item.paletteLabel = "Sort By"; item.toolTip = "Sort By"
+            item.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "Sort By")
+            item.showsIndicator = false
+            item.isBordered = true
+            item.menu = Menus.sortMenu(heading: true)
             return item
         case .search:
             let item = NSSearchToolbarItem(itemIdentifier: id)

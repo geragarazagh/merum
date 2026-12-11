@@ -187,8 +187,13 @@ import ObjectiveC
     /// Sort By, for the View menu. Dates read Newest First / Oldest First (Notes), titles
     /// Ascending / Descending (Reminders); only the pair that fits the sort shows, and none for Manual, which has no
     /// direction (MainWindow.validateMenuItem).
-    static func sortMenu() -> NSMenu {
+    /// With `heading` (the bar's «…», window.swift) the items stand under a «Sort By» section heading.
+    static func sortMenu(heading: Bool = false) -> NSMenu {
         let m = NSMenu(title: "Sort By")
+        if heading {
+            if #available(macOS 14, *) { m.addItem(.sectionHeader(title: "Sort By")) }
+            else { let h = NSMenuItem(title: "Sort By", action: nil, keyEquivalent: ""); h.isEnabled = false; m.addItem(h) }
+        }
         for (title, s) in [("Manual", Library.Sort.manual), ("Date Edited", .edited), ("Date Created", .created), ("Title", .title)] {
             let it = NSMenuItem(title: title, action: #selector(MainWindow.sortBy(_:)), keyEquivalent: "")
             it.representedObject = s.rawValue
