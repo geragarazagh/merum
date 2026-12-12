@@ -2,6 +2,7 @@
 // the editor with the last note; the list is the system Back, a swipe from the left edge.
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct RootView: View {
     @Environment(Model.self) private var model
@@ -123,8 +124,31 @@ struct ListScreen: View {
             } preview: {
                 NotePreview(note: model.library.note(id: row.id))
             }
+            .modifier(RowDrag(split: model.split, id: row.id, title: row.title, library: model.library))
         }
         .onMove(perform: model.sort == .manual && model.found == nil ? { model.move(pinned: pinned, from: $0, to: $1) } : nil)
+    }
+
+    /// The iPad: a row dragged out of the list (to another app, to Files, into a note) is the note's text, as the Mac's
+    /// list gives it (mac/sidebar.swift); read only when the drop asks for it, so a big note costs nothing to lift. The
+    /// manual order's own reordering goes on through `onMove`. The iPhone's list stays as released.
+    private struct RowDrag: ViewModifier {
+        let split: Bool
+        let id: UUID
+        let title: String
+        let library: Library
+        func body(content: Content) -> some View {
+            if split { content.itemProvider { provider } } else { content }
+        }
+        private var provider: NSItemProvider {
+            let p = NSItemProvider()
+            p.suggestedName = title
+            p.registerDataRepresentation(for: .utf8PlainText, visibility: .all) { [library, id] done in
+                Task { @MainActor in done(library.note(id: id)?.storage.string.data(using: .utf8) ?? Data(), nil) }
+                return nil
+            }
+            return p
+        }
     }
 
     /// The search field comes with the bottom bar, never before it. Without the bar's search item iOS puts the field
