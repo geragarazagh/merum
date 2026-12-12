@@ -318,9 +318,15 @@ iPhone `UIHostingController(RootView)` exactly as before, the iPad a `SplitContr
   width setting (the owner's choice 2026-12-12 over a text column capped at the readable width).
 - Keys (`KeyMenu`, AppDelegate's actions; iPad only, they show in the menu bar and the ⌘-hold overlay with the Mac's
   titles): New Note ⌘N and Save… ⌘S (File; `Editors.save`, the note as «Name.txt» through the Files picker, a
-  temporary copy removed after); Delete Note ⌘⌫ (Edit, only while the list has the keys); Notes List ⌘L, Zoom In ⌘+
-  (⌘= hidden), Zoom Out ⌘−, Actual Size ⌘0 (View, the Mac's steps); ⌘1…⌘9 the first nine notes, titled by name
-  (Window). Undo/Redo ⌘Z ⇧⌘Z and Find ⌘F (G, ⇧G, E) are the system's, through the text view and its find interaction;
+  temporary copy removed after) and Pin Note (no key, Unpin Note when pinned); Delete Note ⌘⌫ (Edit, only while the
+  list has the keys); Note List Search… ⌃⌘F (Edit › Find: the list in front, the keys in its search field through
+  `Model.searchRequests` and `.searchFocused`; asked after the overlay's slide when the list was hidden); Notes List ⌘L,
+  Sort By (the Mac's, `KeyMenu.sortMenu`, checkmarks and the fitting pair of directions set in `AppDelegate.validate`),
+  Zoom In ⌘+ (⌘= hidden), Zoom Out ⌘−, Actual Size ⌘0 (View, the Mac's steps); ⌘1…⌘9 the first nine notes, titled by
+  name (Window). Note List Search takes iPad Notes' ⌃⌘F, not the Mac's ⌥⌘F: with the note typed in, the text view
+  keeps ⌥⌘F for its Find and Replace ahead of the menu bar (the menu's command never ran; a priority key command of
+  the text view's own did not win either; simulator, iPadOS 27.2, 2026-12-13).
+  Undo/Redo ⌘Z ⇧⌘Z and Find ⌘F (⌥⌘F replace, G, ⇧G, E) are the system's, through the text view and its find interaction;
   ⌘F from the list opens Find in Note. ⌘L makes the split first responder: ↑ ↓ move through the notes, Return goes into
   the text. The menu bar has no Format menu, no Customize Toolbar…, no Paste and Match Style (`KeyMenu.build`):
   Format's Bigger ⌘+ / Smaller ⌘− clashed with Zoom In / Zoom Out, and UIKit dropped the whole Zoom group for it
@@ -331,6 +337,9 @@ iPhone `UIHostingController(RootView)` exactly as before, the iPad a `SplitContr
   delegate) turns each item into text by the paste's rules (a file in place or by URL: its path; text; a link: its
   address; rich text, PDF: plain text; a picture: Vision's text), one item per line, inserted through
   `Editors.replace` as one «Paste». A drag inside the note goes the same way. DropTests.
+- Drags out of the list (`ListScreen.RowDrag`, iPad only): a row's item provider gives the note's text as UTF-8 plain
+  text, read only when the drop asks (the Mac's list, sidebar.swift, does the same); `onMove` still reorders in the
+  manual order.
 - After a turn with the caret in view, `caretPending` keeps it in view until the person scrolls, moves the caret or
   opens Find (`letFindScroll`), and a change of `contentSize` re-places it: the note column passes through other widths
   (810, 480, 750 pt on an iPad 9 turned to landscape) and the lines above the caret are an estimate of the
