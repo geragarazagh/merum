@@ -57,7 +57,7 @@ struct ListScreen: View {
         .animation(.default, value: model.rows)
         .navigationTitle(model.selecting ? selectedTitle : "Notes")
         .navigationSubtitle(model.selecting ? "" : (model.rows.isEmpty ? "No Notes" : model.rows.count == 1 ? "1 Note" : "\(model.rows.count) Notes"))
-        .modifier(ListSearch(shown: model.listBarShown, split: model.split, query: $model.query))
+        .modifier(ListSearch(shown: model.listBarShown, split: model.split, query: $model.query, requests: model.searchRequests))
         .modifier(SidebarGlass(split: model.split))
         .modifier(ListTitleMode(split: model.split, selecting: model.selecting))
         .toolbar { toolbar }
@@ -137,8 +137,15 @@ struct ListScreen: View {
         /// column has no bottom bar there: New Note is over the note).
         let split: Bool
         @Binding var query: String
+        /// Model.searchRequests: Note List Search (⌃⌘F) puts the keys in the field.
+        let requests: Int
+        @FocusState private var focused: Bool
         func body(content: Content) -> some View {
-            if split { content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always)) }
+            if split {
+                content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
+                    .searchFocused($focused)
+                    .onChange(of: requests) { focused = true }
+            }
             else if shown { content.searchable(text: $query) } else { content }
         }
     }

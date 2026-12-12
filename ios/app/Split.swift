@@ -126,7 +126,7 @@ import UIKit
 /// that holding ⌘ brings up. Only on the iPad: an iPhone with a keyboard keeps what it had (the text's ⌘+ ⌘− ⌘0).
 enum KeyMenu {
     /// Where a group of commands goes in the main menu.
-    enum Place { case fileStart, afterStandardEdit, viewStart, viewEnd, windowEnd }
+    enum Place { case fileStart, afterStandardEdit, findStart, viewStart, viewEnd, windowEnd }
 
     /// The commands, by place (a function of their own so a test can read them: KeyTests).
     static func groups() -> [(Place, [UIKeyCommand])] {
@@ -142,6 +142,10 @@ enum KeyMenu {
                           key("Save…", #selector(AppDelegate.saveNote(_:)), "s")]),
             // Edit: Delete Note (⌘⌫ while the list has the keys), beside the system's Undo, Redo and Find.
             (.afterStandardEdit, [key("Delete Note", #selector(AppDelegate.deleteNote(_:)), UIKeyCommand.inputDelete)]),
+            // Edit › Find: Note List Search with the iPad Notes' key, ⌃⌘F. Not the Mac's ⌥⌘F: on the iPad that is the text's
+            // own Find and Replace, which the text view keeps ahead of the menu bar (measured: with the note typed in,
+            // ⌥⌘F opened Find and Replace and the menu's command never ran; simulator, iPadOS 27.2, 2026-12-13).
+            (.findStart, [key("Note List Search…", #selector(AppDelegate.searchNotes(_:)), "f", [.command, .control])]),
             // View: the list, then the text size in the Mac's words and steps.
             (.viewStart, [key("Notes List", #selector(AppDelegate.notesList(_:)), "l")]),
             (.viewEnd, [
@@ -154,6 +158,19 @@ enum KeyMenu {
             // Window: ⌘1…⌘9, the first nine notes, named after them (AppDelegate.validate).
             (.windowEnd, (0..<9).map { (i: Int) in key("Note \(i + 1)", #selector(AppDelegate.openNoteAtIndex(_:)), "\(i + 1)", .command, i) }),
         ]
+    }
+
+    /// Sort By: Manual, Date Edited, Date Created, Title, then the pair of directions that fits (none for Manual).
+    static func sortMenu() -> UIMenu {
+        let kinds = [("Manual", Library.Sort.manual), ("Date Edited", .edited), ("Date Created", .created), ("Title", .title)]
+        let order: [(String, Bool)] = [("Newest First", false), ("Oldest First", true), ("Ascending", true), ("Descending", false)]
+        return UIMenu(title: "Sort By", children: [
+            UIMenu(options: .displayInline, children: kinds.map { UICommand(title: $0.0, action: #selector(AppDelegate.sortBy(_:)), propertyList: $0.1.rawValue) }),
+            UIMenu(options: .displayInline, children: order.enumerated().map { i, o in
+                // The property list names the kind (dates first, titles last) and the direction.
+                UICommand(title: o.0, action: #selector(AppDelegate.sortOrder(_:)), propertyList: [i < 2 ? "date" : "title", o.1 ? "1" : "0"])
+            }),
+        ])
     }
 
     static func build(_ builder: UIMenuBuilder) {
@@ -170,11 +187,17 @@ enum KeyMenu {
                 edit.children.filter { ($0 as? UICommand)?.action != #selector(UIResponderStandardEditActions.pasteAndMatchStyle(_:)) }
             }
         }
+        // File › Pin Note (no key, as the Mac's and Notes'), its title following the note (AppDelegate.validate).
+        builder.insertChild(UIMenu(options: .displayInline, children: [
+            UICommand(title: "Pin Note", action: #selector(AppDelegate.pinNote(_:)))]), atStartOfMenu: .file)
+        // View › Sort By, the Mac's: the order, then the direction its kind takes (AppDelegate.validate).
+        builder.insertChild(sortMenu(), atStartOfMenu: .view)
         for (place, commands) in groups() {
             let m = UIMenu(options: .displayInline, children: commands)
             switch place {
             case .fileStart: builder.insertChild(m, atStartOfMenu: .file)
             case .afterStandardEdit: builder.insertSibling(m, afterMenu: .standardEdit)
+            case .findStart: builder.insertChild(m, atStartOfMenu: .find)
             case .viewStart: builder.insertChild(m, atStartOfMenu: .view)
             case .viewEnd: builder.insertChild(m, atEndOfMenu: .view)
             case .windowEnd: builder.insertChild(m, atEndOfMenu: .window)

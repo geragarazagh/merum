@@ -63,6 +63,9 @@ struct Row: Identifiable, Hashable {
     /// The list's search: names and texts that contain it (case and diacritics ignored).
     var query = "" { didSet { if query != oldValue { search() } } }
     private(set) var found: Set<UUID>?
+    /// Note List Search (⌃⌘F, the iPad's menu bar): each request puts the keys in the list's search field (ListSearch).
+    private(set) var searchRequests = 0
+    func searchList() { searchRequests += 1 }
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     private(set) var textSize: Int
     private(set) var sort: Library.Sort

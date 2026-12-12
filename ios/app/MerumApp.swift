@@ -68,6 +68,30 @@ import UIKit
     @objc func zoomOut(_ sender: Any?) { model.editors.stepTextSize(-1) }
     @objc func actualSize(_ sender: Any?) { model.editors.stepTextSize(0) }
     @objc func notesList(_ sender: Any?) { split?.showList() }
+    /// ⌃⌘F: the list in front (over the note in portrait) and the keys in its search field, as iPad Notes' Note List Search.
+    @objc func searchNotes(_ sender: Any?) {
+        guard let split else { return }
+        let hidden = split.displayMode == .secondaryOnly
+        split.show(.primary)
+        split.view.window?.endEditing(true)
+        guard hidden else { model.searchList(); return }
+        // The list coming over the note (portrait): its field takes the keys once it is on screen; asked while the
+        // column was still off screen the focus was dropped and nothing showed (A16 simulator, iPadOS 27.2).
+        if let tc = split.transitionCoordinator {
+            tc.animate(alongsideTransition: nil) { [model] _ in model.searchList() }
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [model] in model.searchList() }   // the overlay's slide
+        }
+    }
+    @objc func pinNote(_ sender: Any?) { if let n = model.open { model.togglePin([n.id]) } }
+    @objc func sortBy(_ sender: Any?) {
+        guard let raw = (sender as? UICommand)?.propertyList as? String, let s = Library.Sort(rawValue: raw) else { return }
+        model.setSort(s)
+    }
+    @objc func sortOrder(_ sender: Any?) {
+        guard let p = (sender as? UICommand)?.propertyList as? [String], p.count == 2 else { return }
+        model.setAscending(p[1] == "1")
+    }
     @objc func openNoteAtIndex(_ sender: Any?) {
         guard let i = (sender as? UICommand)?.propertyList as? Int, i < model.library.notes.count else { return }
         model.open(model.library.notes[i].id)
@@ -86,7 +110,11 @@ import UIKit
             guard let i = (sender as? UICommand)?.propertyList as? Int else { return false }
             return i < model.library.notes.count
         case #selector(find(_:)): return model.split
-        case #selector(notesList(_:)): return model.split
+        case #selector(notesList(_:)), #selector(searchNotes(_:)): return model.split
+        case #selector(pinNote(_:)): return model.open != nil
+        case #selector(sortOrder(_:)):
+            guard let p = (sender as? UICommand)?.propertyList as? [String], p.count == 2 else { return false }
+            return Self.orderFits(p[0], model.sort)
         default: return super.canPerformAction(action, withSender: sender)
         }
     }
@@ -95,6 +123,28 @@ import UIKit
         super.validate(command)
         if command.action == #selector(openNoteAtIndex(_:)), let i = command.propertyList as? Int, i < model.library.notes.count {
             command.title = model.library.notes[i].title
+        }
+        switch command.action {
+        case #selector(pinNote(_:)):
+            command.title = model.open?.pinned == true ? "Unpin Note" : "Pin Note"
+        case #selector(sortBy(_:)):
+            command.state = (command.propertyList as? String) == model.sort.rawValue ? .on : .off
+        case #selector(sortOrder(_:)):
+            guard let p = command.propertyList as? [String], p.count == 2 else { return }
+            // Only the pair that fits the sort shows, none for Manual (the Mac's validateMenuItem).
+            let fits = Self.orderFits(p[0], model.sort)
+            command.attributes = fits ? [] : .hidden
+            command.state = fits && (p[1] == "1") == model.ascending ? .on : .off
+        default: break
+        }
+    }
+
+    /// Whether a direction of the kind «date» or «title» belongs to the sort.
+    static func orderFits(_ kind: String, _ sort: Library.Sort) -> Bool {
+        switch sort {
+        case .manual: return false
+        case .title: return kind == "title"
+        case .edited, .created: return kind == "date"
         }
     }
 
