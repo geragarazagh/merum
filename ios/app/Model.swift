@@ -28,6 +28,21 @@ struct Row: Identifiable, Hashable {
     /// Bumped when a title changes, so the navigation title reads it again.
     private(set) var titleVersion = 0
 
+    /// The iPad's two columns are in front (Split.swift): the note stays on screen beside or under the list, so there
+    /// is no push, no pop and no Back; `path` stays [.editor] for the stack the split collapses to. False on the iPhone
+    /// and in a compact width, where everything below works as it always has.
+    private(set) var split = false
+    func setSplit(_ on: Bool) {
+        guard on != split else { return }
+        split = on
+        if on {
+            opening = nil
+            unheardSince = nil
+            if path.isEmpty { path = [.editor] }
+        }
+        editors.splitChanged(on)
+    }
+
     var selecting = false { didSet { if !selecting { selection = [] } } }
     var selection = Set<UUID>()
     private(set) var keyboardUp = false
@@ -184,7 +199,8 @@ struct Row: Identifiable, Hashable {
     /// Delete from the editor's menu: the note goes, the list comes back (Notes on iPhone).
     func deleteOpen() {
         guard let n = current else { return }
-        path = []
+        // On the iPad's two columns the neighbour simply takes the note's place (changed(.list)); the list is there.
+        if !split { path = [] }
         if library.contains(n) { library.delete([n]) } else { draft = makeDraft() }
     }
 
@@ -238,6 +254,10 @@ struct Row: Identifiable, Hashable {
     /// path written meanwhile is that late pop, not the person's Back (no editor is on screen to go back from), and
     /// the editor is pushed again once the stack is still (testLatePopWrite).
     private func pushEditor() {
+        if split {
+            if path.isEmpty { path = [.editor] }
+            return
+        }
         opening = Date()
         unheardSince = nil
         popRunning = false
@@ -252,7 +272,7 @@ struct Row: Identifiable, Hashable {
     }
 
     private func watch() {
-        guard let started = opening else { return }
+        guard !split, let started = opening else { opening = nil; return }
         if editorArrived() { return }
         // A stack still moving is waited for (a pop on a loaded phone can take over a second), within reason.
         let age = Date().timeIntervalSince(started)
@@ -349,6 +369,14 @@ struct Row: Identifiable, Hashable {
     func open(_ id: UUID) {
         guard let n = library.note(id: id) else { return }
         show(n)
+    }
+
+    /// The iPad's list moved its selection with the keyboard's arrows: the note is shown and the focus stays in the
+    /// list, as in Notes (a tap opens it ready to type, as everywhere).
+    func browse(_ id: UUID) {
+        guard let n = library.note(id: id), n !== open else { return }
+        show(n)
+        editors.focusNext = false
     }
 
     func notes(_ ids: Set<UUID>) -> [Note] { library.notes.filter { ids.contains($0.id) } }

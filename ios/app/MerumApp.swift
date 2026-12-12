@@ -1,4 +1,4 @@
-// Merum for iPhone: the entry, the window and the one library.
+// Merum for iPhone and iPad: the entry, the window and the one library.
 //
 // UIKit owns the window (a UIHostingController inside it) for one reason: the window's undo manager. Shake to undo
 // with no text view active (the list) asks the window, and it must reach the core's History, not a manager of its own.
@@ -49,6 +49,53 @@ import UIKit
         return true
     }
 
+    // MARK: the iPad's keys (Split.swift, KeyMenu): reached at the end of the responder chain, from the text or the list
+
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        KeyMenu.build(builder)
+    }
+
+    private var model: Model { Merum.shared.model }
+    private var split: SplitController? {
+        SplitController.current
+    }
+
+    @objc func newNote(_ sender: Any?) { model.compose() }
+    @objc func deleteNote(_ sender: Any?) { model.deleteOpen() }
+    @objc func zoomIn(_ sender: Any?) { model.editors.stepTextSize(1) }
+    @objc func zoomOut(_ sender: Any?) { model.editors.stepTextSize(-1) }
+    @objc func actualSize(_ sender: Any?) { model.editors.stepTextSize(0) }
+    @objc func notesList(_ sender: Any?) { split?.showList() }
+    @objc func openNoteAtIndex(_ sender: Any?) {
+        guard let i = (sender as? UICommand)?.propertyList as? Int, i < model.library.notes.count else { return }
+        model.open(model.library.notes[i].id)
+    }
+    /// ⌘F in the list: Find in Note, as the Mac's Find… reaches the note from anywhere in the window. In the text the
+    /// text view's own find interaction answers first.
+    override func find(_ sender: Any?) { model.editors.findInNote() }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        switch action {
+        case #selector(deleteNote(_:)): return split?.listFocused == true && model.open != nil
+        case #selector(zoomIn(_:)): return model.textSize < Library.textSizes.last!
+        case #selector(zoomOut(_:)): return model.textSize > Library.textSizes.first!
+        case #selector(openNoteAtIndex(_:)):
+            guard let i = (sender as? UICommand)?.propertyList as? Int else { return false }
+            return i < model.library.notes.count
+        case #selector(find(_:)): return model.split
+        case #selector(notesList(_:)): return model.split
+        default: return super.canPerformAction(action, withSender: sender)
+        }
+    }
+
+    override func validate(_ command: UICommand) {
+        super.validate(command)
+        if command.action == #selector(openNoteAtIndex(_:)), let i = command.propertyList as? Int, i < model.library.notes.count {
+            command.title = model.library.notes[i].title
+        }
+    }
+
     #if MERUM_ICLOUD
     func application(_ application: UIApplication,
                      didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
@@ -70,7 +117,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let w = HistoryWindow(windowScene: ws)
         w.proxy.history = app.library.history.undoManager
         w.watchAppearance()
-        w.rootViewController = UIHostingController(rootView: RootView().environment(app.model))
+        // The iPad gets the split (Split.swift), which collapses to the same RootView in a compact width; the iPhone
+        // gets RootView itself, exactly as before the iPad.
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            w.rootViewController = SplitController(model: app.model)
+            // Known before the first note is shown (launch opens the last note ready to type): regular width is the
+            // two columns, compact the stack; the split corrects it on every collapse and expand.
+            app.model.setSplit(ws.traitCollection.horizontalSizeClass == .regular)
+        } else {
+            w.rootViewController = UIHostingController(rootView: RootView().environment(app.model))
+        }
         w.makeKeyAndVisible()
         window = w
     }

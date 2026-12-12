@@ -1,4 +1,4 @@
-# Merum for iPhone. Generated into Merum.xcodeproj by `make` (XcodeGen); the project file is not kept in git.
+# Merum for iPhone and iPad. Generated into Merum.xcodeproj by `make` (XcodeGen); the project file is not kept in git.
 # The heart is ../shared (Library, Note, History, Store, Sync, Paste), as on the Mac.
 name: Merum
 options:
@@ -12,7 +12,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.0"
     SWIFT_STRICT_CONCURRENCY: minimal
-    TARGETED_DEVICE_FAMILY: "1"   # iPhone only; the iPhone Duo is an iPhone
+    TARGETED_DEVICE_FAMILY: "1,2"   # iPhone (the iPhone Duo is an iPhone) and iPad
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     MARKETING_VERSION: "0.3"
     CURRENT_PROJECT_VERSION: "5"   # 0.1 shipped as build 2 (live 2026-11-25); build numbers keep rising across versions
@@ -39,6 +39,8 @@ targets:
         UIApplicationSupportsIndirectInputEvents: true
         UIBackgroundModes: [remote-notification]   # the zone's silent push wakes the app to fetch
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # The iPad turns all four ways (and so takes part in Stage Manager and Slide Over at any window size).
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations:
@@ -65,7 +67,7 @@ targets:
         # MERUM_ICLOUD starts CloudKit sync and the key-value store; it goes with the entitlements above (without them
         # CKContainer stops the process). Set on the target so it adds to Debug's DEBUG instead of being replaced.
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) MERUM_ICLOUD
-        TARGETED_DEVICE_FAMILY: "1"   # again per target: XcodeGen's iOS app preset sets "1,2" here over the project's
+        TARGETED_DEVICE_FAMILY: "1,2"   # again per target, as the project's (XcodeGen's preset would set it anyway)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       # Push: development for a device build from Xcode, production for the App Store.
       configs:
@@ -92,7 +94,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.geragaraza.merum.tests
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Merum.app/Merum
         BUNDLE_LOADER: $(TEST_HOST)
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
 schemes:
   Merum:

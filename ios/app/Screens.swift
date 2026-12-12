@@ -33,7 +33,7 @@ struct ListScreen: View {
 
     var body: some View {
         @Bindable var model = model
-        List(selection: $model.selection) {
+        List(selection: model.split && !model.selecting ? openSelection : $model.selection) {
             let shown = model.shownRows
             let pinned = shown.filter(\.pinned), rest = shown.filter { !$0.pinned }
             if !pinned.isEmpty {
@@ -57,7 +57,7 @@ struct ListScreen: View {
         .animation(.default, value: model.rows)
         .navigationTitle(model.selecting ? selectedTitle : "Notes")
         .navigationSubtitle(model.selecting ? "" : (model.rows.isEmpty ? "No Notes" : model.rows.count == 1 ? "1 Note" : "\(model.rows.count) Notes"))
-        .modifier(ListSearch(shown: model.listBarShown, query: $model.query))
+        .modifier(ListSearch(shown: model.listBarShown, split: model.split, query: $model.query))
         .navigationBarTitleDisplayMode(model.selecting ? .inline : .large)
         .toolbar { toolbar }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -70,20 +70,35 @@ struct ListScreen: View {
         }
     }
 
+    /// The iPad's two columns: the list's selection is the note open beside it, as in Notes; a tap opens it ready to
+    /// type, the keyboard's arrows move through the notes with the focus staying in the list (Model.browse).
+    private var openSelection: Binding<Set<UUID>> {
+        Binding(get: { model.current.map { [$0.id] } ?? [] }, set: { new in
+            guard let id = new.first(where: { $0 != model.current?.id }) else { return }
+            if SplitController.current?.listFocused == true { model.browse(id) } else { model.open(id) }
+        })
+    }
+
+    /// Notes' row: the name, then the time it was edited and the first text, as much as fits.
+    private func label(_ row: Row) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(row.title).font(.headline).lineLimit(1).foregroundStyle(Color.primary)
+            Text(NoteDate.text(row.modified) + "  " + (row.preview.isEmpty ? "No additional text" : row.preview))
+                .font(.subheadline)
+                .foregroundStyle(Color(uiColor: .secondaryLabel))   // not the button's tint
+                .lineLimit(1)
+        }
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
     @ViewBuilder private func rows(_ list: [Row], pinned: Bool) -> some View {
         ForEach(list) { row in
-            Button { model.open(row.id) } label: {
-                // Notes' row: the name, then the time it was edited and the first text, as much as fits.
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(row.title).font(.headline).lineLimit(1).foregroundStyle(Color.primary)
-                    Text(NoteDate.text(row.modified) + "  " + (row.preview.isEmpty ? "No additional text" : row.preview))
-                        .font(.subheadline)
-                        .foregroundStyle(Color(uiColor: .secondaryLabel))   // not the button's tint
-                        .lineLimit(1)
-                }
-                .padding(.vertical, 2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+            Group {
+                // On the iPad's two columns the list's own selection opens the row (openSelection); a button there
+                // would take the tap from it and leave the open note unmarked.
+                if model.split { label(row) } else { Button { model.open(row.id) } label: { label(row) } }
             }
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 // Notes' orange pin.
@@ -117,9 +132,13 @@ struct ListScreen: View {
     /// CPU (LaunchTests.testLaunchBackOpen; gone with the title inline or the field in the bar, 2026-12-02).
     private struct ListSearch: ViewModifier {
         let shown: Bool
+        /// The iPad's two columns: the field stands at the top of the list, as in the iPad's Notes and Mail (the list
+        /// column has no bottom bar there: New Note is over the note).
+        let split: Bool
         @Binding var query: String
         func body(content: Content) -> some View {
-            if shown { content.searchable(text: $query) } else { content }
+            if split { content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always)) }
+            else if shown { content.searchable(text: $query) } else { content }
         }
     }
 
@@ -141,7 +160,7 @@ struct ListScreen: View {
         }
         // At launch straight into the editor SwiftUI drew this bottom bar (Search, New Note) over the editor for
         // ~0.4 s: it joins once the list is first in front or the launch has settled (Model.listBarShown).
-        if model.listBarShown {
+        if model.listBarShown, !model.split {
             DefaultToolbarItem(kind: .search, placement: .bottomBar)
             ToolbarSpacer(.flexible, placement: .bottomBar)
             ToolbarItem(placement: .bottomBar) {
@@ -256,11 +275,20 @@ struct EditorScreen: View {
             // from the keyboard's own notifications, the bar rides on the keyboard (EditorContainer). SwiftUI's keyboard
             // avoidance resized the host in an animation of its own that did not follow the keyboard (the text bobbed).
             .ignoresSafeArea(.all, edges: [.top, .bottom])
-            .navigationTitle(Binding(get: { _ = model.titleVersion; return model.keyboardUp ? "" : model.current?.title ?? "" },
+            // On the iPad's two columns the bar has room for the name beside its buttons at all times.
+            .navigationTitle(Binding(get: { _ = model.titleVersion; return model.keyboardUp && !model.split ? "" : model.current?.title ?? "" },
                                      set: { model.rename(to: $0) }))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarRole(.editor)
             .toolbar {
+                // The iPad's two columns: New Note over the note (Notes' place for it on the iPad), first of the
+                // buttons; no Done (the keyboard's own key puts it away) and no Back (the sidebar button).
+                if model.split {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { model.compose() } label: { Label("New Note", systemImage: "square.and.pencil") }
+                    }
+                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                }
                 // As Notes on iOS 27: Undo (held: Redo) once there is something to undo, Share and More together,
                 // the checkmark while typing. While typing the name steps aside (Notes shows none): beside it the four
                 // did not fit, and iOS folded the checkmark into an overflow menu that showed the word «Done».
@@ -305,7 +333,7 @@ struct EditorScreen: View {
                         Label("More", systemImage: "ellipsis")
                     }
                 }
-                if model.keyboardUp {
+                if model.keyboardUp, !model.split {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Done", systemImage: "checkmark", role: .confirm) { model.endEditing() }
                     }

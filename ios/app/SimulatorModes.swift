@@ -3,11 +3,16 @@
 //                            delete, undo and redo bursts, a whole-book paste, back and forward, sort changes while
 //                            editing, pins, deletes. Every step checks that the library and the screen agree; the tally
 //                            goes to tmp/monkey.txt.
-//   -merumShots              the notes of the App Store pictures: a book, a picture read as text, everyday notes.
+//   -merumShots              the notes of the App Store pictures: a book, a picture read as text, everyday notes
+//                            (-shotsOpen N, -shotsSize P, -shotsEmpty, -shotsStart: see shots()).
 //   -merumCaret              a note typed into at its end (characters, Return, a paste) with the keyboard up: after
 //                            each, the caret's clearance above what covers the text's bottom (the bar's fade) and
 //                            whether it is in view, to tmp/caret.txt; a pause after each phase for a screenshot
-//                            (tmp/caret-phase.txt names the phase on screen).
+//                            (tmp/caret-phase.txt names the phase on screen). Then, the caret at the end and the
+//                            keyboard up, the window turned all the ways it supports (landscape right, upside down,
+//                            landscape left, portrait), measured after each turn. On the iPad's two columns «what
+//                            covers» is the counter line (Editors.line), not the keyboard's bar.
+//   -merumTextWidth full|readable   the iPad's text width variant (TextWidth, Editor.swift).
 // Both work on the simulator's own store, which they empty first.
 #if DEBUG && targetEnvironment(simulator)
 import UIKit
@@ -159,6 +164,15 @@ import Vision
         model.path = []
         model.show(target)
         model.path = [.editor]
+        // -shotsStart: the note shown from its beginning (long paragraphs, for the iPad's text width variants).
+        if args.contains("-shotsStart") {
+            await pause(1500)
+            model.editors.container.shown?.endPending = false   // else the open's «keep the end in view» wins
+            model.editors.select(NSRange(location: 0, length: 0), in: target)
+            await pause(500)
+        }
+        // A UI test waits for this: the shown text view named «shots-ready».
+        model.editors.container.shown?.accessibilityIdentifier = "shots-ready"
         say("shots ready")
     }
 
@@ -195,14 +209,15 @@ import Vision
         func measure(_ label: String) {
             guard let w = tv.window, let pos = tv.selectedTextRange?.end else { return }
             let c = tv.convert(tv.caretRect(for: pos), to: w)
-            let bar = model.editors.bar
-            let barTop = bar.convert(bar.bounds, to: w).minY
+            let bar = model.editors.bar, line = model.editors.line
+            let split = model.split
+            let barTop = split ? line.convert(line.bounds, to: w).minY : bar.convert(bar.bounds, to: w).minY
             // The row's top: the bar's solid strip begins there and its fade 24 points above.
-            let rowTop = barTop + max(0, bar.bounds.height - KeyboardBar.height - bar.under)
+            let rowTop = split ? barTop : barTop + max(0, bar.bounds.height - KeyboardBar.height - bar.under)
             let fadeTop = rowTop - 24
             let visBottom = tv.convert(CGPoint(x: 0, y: tv.contentOffset.y + tv.bounds.height - tv.adjustedContentInset.bottom), to: w).y
             let tvTop = tv.convert(CGPoint(x: 0, y: tv.contentOffset.y), to: w).y
-            out.append("\(label) tvTop \(Int(tvTop)) visBottom \(Int(visBottom)) barTop \(Int(barTop)) barH \(Int(bar.bounds.height)) caretBottom \(Int(c.maxY)) fadeTop \(Int(fadeTop)) clearance \(Int(fadeTop - c.maxY)) lineHeight \(Int(model.editors.font.lineHeight)) offset \(Int(tv.contentOffset.y)) contentH \(Int(tv.contentSize.height)) boundsH \(Int(tv.bounds.height)) insetB \(Int(tv.adjustedContentInset.bottom)) ci \(Int(tv.contentInset.bottom)) safeB \(Int(tv.safeAreaInsets.bottom)) reserve \(Int(model.editors.reserve)) firstResponder \(tv.isFirstResponder) screen \(Int(w.bounds.height)) size \(UIApplication.shared.preferredContentSizeCategory.rawValue)")
+            out.append("\(label) tvTop \(Int(tvTop)) visBottom \(Int(visBottom)) barTop \(Int(barTop)) barH \(Int(split ? line.bounds.height : bar.bounds.height)) caretBottom \(Int(c.maxY)) fadeTop \(Int(fadeTop)) clearance \(Int(fadeTop - c.maxY)) lineHeight \(Int(model.editors.font.lineHeight)) offset \(Int(tv.contentOffset.y)) contentH \(Int(tv.contentSize.height)) boundsH \(Int(tv.bounds.height)) insetB \(Int(tv.adjustedContentInset.bottom)) ci \(Int(tv.contentInset.bottom)) safeB \(Int(tv.safeAreaInsets.bottom)) reserve \(Int(model.editors.reserve)) overlap \(Int(model.editors.container.keyboardOverlap)) firstResponder \(tv.isFirstResponder) inView \(tv.caretInView && c.maxY <= fadeTop) split \(split) window \(Int(w.bounds.width))x\(Int(w.bounds.height)) screen \(Int(w.bounds.height)) size \(UIApplication.shared.preferredContentSizeCategory.rawValue)")
             write()
         }
         measure("start")
@@ -222,6 +237,34 @@ import Vision
         model.editors.replace(tv.selectedRange, with: "\n" + lines, in: tv, kind: .paste)
         await pause(800); measure("paste")
         phase("paste"); await pause(3000)
+        // Turns with the keyboard up and the caret at the end: the caret's line must stay above what covers the bottom.
+        // The window is asked to turn each way it supports; where the system refuses (an iPad's full-screen and
+        // windowed modes allow no programmatic turn), the device is turned from outside (a UI test, XCUIDevice) and
+        // every turn seen in the next 30 s is measured 1.5 s after the window took its new size.
+        phase("turns")
+        var refused = false
+        if let scene = tv.window?.windowScene {
+            let turns: [(String, UIInterfaceOrientationMask)] = [("landscapeRight", .landscapeRight), ("upsideDown", .portraitUpsideDown),
+                                                                  ("landscapeLeft", .landscapeLeft), ("portrait", .portrait)]
+            for (name, mask) in turns where !refused {
+                guard scene.windows.first?.rootViewController?.supportedInterfaceOrientations.contains(mask) ?? false else { continue }
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in refused = true }
+                await pause(2000)
+                if !refused { measure("turn-\(name)") }
+            }
+        }
+        if refused, let w = tv.window {
+            func now() -> String { "\(w.bounds.size) \(w.windowScene?.effectiveGeometry.interfaceOrientation.rawValue ?? 0)" }
+            var seen = now()
+            for _ in 0..<200 {
+                await pause(200)
+                guard now() != seen else { continue }
+                seen = now()
+                await pause(1500)
+                let o = w.windowScene?.effectiveGeometry.interfaceOrientation.rawValue ?? 0
+                measure("turn-to-orientation\(o)")
+            }
+        }
         phase("done")
     }
 }

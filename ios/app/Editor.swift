@@ -38,6 +38,7 @@ final class EditorContainer: UIView {
     /// begins (the guide's top went to 412 over a 468 keyboard, hiding two lines of text above the bar) and coming back
     /// if the swipe is let go; the keyboard itself only slides sideways with the screen.
     func holdCover(_ hold: Bool) {
+        guard line == nil else { return }
         if hold {
             guard coverTop.isActive else { return }
             coverHeld.constant = cover.frame.minY
@@ -53,6 +54,54 @@ final class EditorContainer: UIView {
     /// buttons (the system's soft scroll edge effect, which a text view hosted by SwiftUI gets, blurred only the status
     /// bar's 25 points; its hard style drew a divider line even with the text at its top).
     let topShield = TopShield()
+
+    /// The iPad's counter line (CounterLine), at the note's bottom above the keyboard, while the two columns are in
+    /// front; nil on the iPhone and in the stack, where the bar rides on the keyboard instead.
+    private(set) var line: CounterLine?
+    private var lineConstraints: [NSLayoutConstraint] = []
+    /// Called after every layout pass: the line moved with the keyboard (`keyboardOverlap`) or the size changed. The iPad's room under the text is measured here, from where the line really stands.
+    var laidOut: (() -> Void)?
+
+    func setLine(_ new: CounterLine?) {
+        guard new !== line else { return }
+        NSLayoutConstraint.deactivate(lineConstraints)
+        lineConstraints = []
+        line?.removeFromSuperview()
+        line = new
+        guard let l = new else {
+            coverTop.isActive = true
+            return
+        }
+        l.translatesAutoresizingMaskIntoConstraints = false
+        insertSubview(l, belowSubview: topShield)
+        // On the keyboard's top when a keyboard covers the note's bottom (`keyboardOverlap`), else on the safe area's
+        // bottom (no keyboard, a floating one): the higher of the two.
+        coverHeld.isActive = false
+        coverTop.isActive = false
+        let over = l.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -keyboardOverlap)
+        over.priority = .init(999)
+        lineOverKeyboard = over
+        lineConstraints = [
+            l.leadingAnchor.constraint(equalTo: leadingAnchor),
+            l.trailingAnchor.constraint(equalTo: trailingAnchor),
+            over,
+            l.bottomAnchor.constraint(lessThanOrEqualTo: safeAreaLayoutGuide.bottomAnchor),
+            // The background under the line, down over the keyboard's place and the home indicator.
+            cover.topAnchor.constraint(equalTo: l.bottomAnchor),
+        ]
+        NSLayoutConstraint.activate(lineConstraints)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        laidOut?()
+    }
+
+    /// How far the keyboard (docked, or a hardware keyboard's shortcut bar) reaches up over the note's bottom, from its
+    /// real frame (Editors.keyboard). Not the keyboard layout guide: inside the iPad's split, under SwiftUI's host, the
+    /// guide stayed at the safe area's bottom with the keyboard up (measured on the simulator, iOS 27.2, 2026-12-12).
+    var keyboardOverlap: CGFloat = 0 { didSet { lineOverKeyboard?.constant = -keyboardOverlap } }
+    private var lineOverKeyboard: NSLayoutConstraint?
 
     init(bar: KeyboardBar) {
         dock = EditorDock(bar: bar)
@@ -187,7 +236,8 @@ final class EditorDock: UIView {
     /// than one line.
     var reserve: CGFloat {
         let line = font.lineHeight
-        let screen = container.window?.bounds.height ?? 667
+        // On the iPad's two columns the note's own height (a Stage Manager window is no screen).
+        let screen = split ? container.bounds.height : container.window?.bounds.height ?? 667
         return (Fade.height + min(2 * line, max(line, screen / 8))).rounded(.up)
     }
     func keyboard(frame end: CGRect, duration: Double, curve: UInt) {
@@ -195,6 +245,7 @@ final class EditorDock: UIView {
         // its room and place meanwhile. Reported as the keyboard hiding (end at the screen's bottom) and then showing in
         // two steps (357, then 384 points), the room went to the bar's alone, the text scrolled 293 points along with
         // the swipe and stayed there after the swipe was let go (measured on the simulator 2026-11-27).
+        if split { splitKeyboard(frame: end, duration: duration, curve: curve); return }
         if heldForSwipe { return }
         if let tc = editorTransition, tc.isInteractive {
             heldForSwipe = true
@@ -234,7 +285,7 @@ final class EditorDock: UIView {
     /// reported 328 points with the bar standing 384 points up, and the text's last 56 points lay under the bar (measured
     /// on the simulator 2026-12-10). The caret's line, in view before, is kept in view.
     func keyboardSettled() {
-        guard !heldForSwipe, let tv = container.shown, tv.isFirstResponder, bar.window != nil, container.window != nil else { return }
+        guard !heldForSwipe, !split, let tv = container.shown, tv.isFirstResponder, bar.window != nil, container.window != nil else { return }
         let top = bar.convert(bar.bounds, to: container).minY + max(0, bar.bounds.height - KeyboardBar.height - bar.under)
         let base = max(KeyboardBar.height, container.bounds.maxY - top - tv.safeAreaInsets.bottom)
         guard abs(base - coveredInset) > 0.5 else { return }
@@ -268,7 +319,68 @@ final class EditorDock: UIView {
         if v.verticalScrollIndicatorInsets.bottom != indicator { v.verticalScrollIndicatorInsets.bottom = indicator }
     }
 
-    func showFacts(_ facts: Facts?) { bar.facts = facts }
+    func showFacts(_ facts: Facts?) { bar.facts = facts; line.facts = facts }
+
+    // MARK: the iPad's two columns
+
+    /// The counter line of the iPad's two columns: a fixed line at the note's bottom, above the keyboard when one is
+    /// docked, at the bottom with no keyboard, a floating one or a hardware one. Not the keyboard's accessory as on the
+    /// iPhone: on the iPad that bar lies over the keyboard's shortcut bar and leaves with a floating keyboard.
+    let line = CounterLine()
+    /// The two columns are in front (Model.split).
+    private(set) var split = false
+
+    func splitChanged(_ on: Bool) {
+        split = on
+        container.setLine(on ? line : nil)
+        if on {
+            container.dock.enabled = false
+            if container.dock.isFirstResponder { _ = container.dock.resignFirstResponder() }
+        }
+        for v in views.values {
+            v.inputAccessoryView = on ? nil : bar
+            v.setNeedsLayout()
+        }
+        if let tv = container.shown, tv.isFirstResponder { tv.reloadInputViews() }
+        if on {
+            container.setNeedsLayout()
+        } else {
+            // The stack's bar: its first place until the keyboard's own notification says where it stands.
+            setInsets(KeyboardBar.height)
+            if container.shown?.isFirstResponder == false { dockIfIdle() }
+        }
+    }
+
+    /// The keyboard moved, on the iPad's two columns: the line goes to its top inside the keyboard's own animation. A
+    /// keyboard that does not reach the screen's bottom edge (floating) or is gone covers nothing; the note's frame and
+    /// the keyboard's are compared on the screen, so a Stage Manager window that ends above the keyboard is not moved.
+    private func splitKeyboard(frame end: CGRect, duration: Double, curve: UInt) {
+        guard let w = container.window, let screen = w.windowScene?.screen else { return }
+        let kb = w.convert(end, from: screen.coordinateSpace)   // the end frame is in the screen's coordinates
+        let docked = end.height > 0 && end.maxY >= screen.bounds.height - 1
+        let mine = container.convert(container.bounds, to: w)
+        let overlap = docked ? max(0, mine.maxY - kb.minY) : 0
+        guard abs(overlap - container.keyboardOverlap) > 0.5 else { return }
+        UIView.animate(withDuration: duration, delay: 0, options: [UIView.AnimationOptions(rawValue: curve << 16), .beginFromCurrentState]) {
+            self.container.keyboardOverlap = overlap
+            self.container.layoutIfNeeded()
+        }
+    }
+
+    /// The room under the text on the iPad's two columns: what the line and everything under it cover, measured from
+    /// where the line stands after layout (the real keyboard's frame, through the keyboard layout guide), plus the
+    /// reserve. Runs inside the keyboard's own animation, so the text moves with it. The caret's line, in view before,
+    /// stays in view (a rotation with the keyboard up: NoteTextView.restoreAnchor keeps it too).
+    private func splitInsets() {
+        guard split, let tv = container.shown, line.superview === container, container.bounds.height > 0 else { return }
+        let top = line.frame.minY
+        let base = max(0, container.bounds.maxY - top - tv.safeAreaInsets.bottom)
+        guard abs(base - coveredInset) > 0.5 || abs(base + reserve - keyboardInset) > 0.5 else { return }
+        let caretShown = tv.isFirstResponder && tv.caretInView
+        setInsets(base)
+        if tv.caretPending || tv.endPending { tv.setNeedsLayout() }
+        else if caretShown { tv.scrollCaretIntoView(animated: false) }
+    }
 
     init(model: Model) {
         self.model = model
@@ -277,6 +389,7 @@ final class EditorDock: UIView {
         container = EditorContainer(bar: bar)
         super.init()
         keyboardInset = coveredInset + reserve
+        container.laidOut = { [weak self] in self?.splitInsets() }
         // Another field let the input go (Find in Note's field closed, a rename): the dock takes it back once the turn
         // is over and nothing else has.
         NotificationCenter.default.addObserver(forName: UITextField.textDidEndEditingNotification, object: nil, queue: .main) { [weak self] _ in
@@ -362,7 +475,7 @@ final class EditorDock: UIView {
         tv.undoProxy.history = library.history.undoManager
         tv.undoProxy.textView = tv
         tv.typingAttributes = attributes
-        tv.inputAccessoryView = bar
+        tv.inputAccessoryView = split ? nil : bar
         tv.contentInset.bottom = keyboardInset
         tv.verticalScrollIndicatorInsets.bottom = coveredInset
         views[note.id] = tv
@@ -399,7 +512,7 @@ final class EditorDock: UIView {
         // While the input passes from the note left to this one, the dock stays out of it.
         otherInput = true
         let old = container.show(tv)
-        container.dock.enabled = true
+        container.dock.enabled = !split
         if focusNext {
             focusNext = false
             focusTarget = tv
@@ -486,7 +599,7 @@ final class EditorDock: UIView {
         editing = true
         tv.selectedRange = NSRange(location: note.storage.length, length: 0)
         editing = false
-        if !tv.isFirstResponder {
+        if !tv.isFirstResponder, !split {
             setInsets(typingInset ?? (container.window?.bounds.height ?? 852) * 0.42)
         }
         tv.endPending = true
@@ -772,8 +885,16 @@ final class NoteTextView: UITextView {
     override func layoutSubviews() {
         let margin: CGFloat = traitCollection.horizontalSizeClass == .regular ? 20 : 16
         let pad = textContainer.lineFragmentPadding
-        let inset = UIEdgeInsets(top: 8, left: safeAreaInsets.left + margin - pad, bottom: 8,
-                                 right: safeAreaInsets.right + margin - pad)
+        var left = safeAreaInsets.left + margin, right = safeAreaInsets.right + margin
+        // The iPad's «readable» variant (TextWidth): the text column capped at the system's readable width, centred
+        // (iPadOS 26-27: 896 pt at the default Dynamic Type, measured 2026-12-12; an 11-inch iPad's note column is
+        // narrower than that unless the list is hidden in landscape).
+        if editors?.split == true, TextWidth.current == .readable {
+            let cap = readableContentGuide.layoutFrame.width
+            let room = bounds.width - left - right
+            if cap > 0, room > cap { left += (room - cap) / 2; right += (room - cap) / 2 }
+        }
+        let inset = UIEdgeInsets(top: 8, left: left - pad, bottom: 8, right: right - pad)
         if textContainerInset != inset { textContainerInset = inset }
         super.layoutSubviews()
         if endPending, window != nil, bounds.height > 0 { scrollToEnd() }
@@ -1247,4 +1368,70 @@ private extension UIViewController {
         while let x = v { if x === top { return true }; v = x.parent }
         return false
     }
+}
+
+/// The iPad's counter line (Editors.line): the counter centred in a strip of the note's background with the bar's
+/// fade above it, so text scrolling under it never shows through. No button: on the iPad New Note is in the top bar.
+final class CounterLine: UIView {
+    private let label = UILabel()
+    private let fade = Fade()
+    private let solid = UIView()
+    static let height: CGFloat = 44
+    private static let side: CGFloat = 20
+    var facts: Facts? { didSet { if facts != oldValue { update() } } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        maximumContentSizeCategory = .extraExtraExtraLarge   // as the bars' labels stop growing
+        label.textColor = .secondaryLabel
+        label.textAlignment = .center
+        label.lineBreakMode = .byClipping
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.5
+        solid.backgroundColor = .systemBackground
+        for v in [fade, solid, label] as [UIView] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
+        let safe = safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: CounterLine.height),
+            solid.topAnchor.constraint(equalTo: topAnchor),
+            solid.bottomAnchor.constraint(equalTo: bottomAnchor),
+            solid.leadingAnchor.constraint(equalTo: leadingAnchor),
+            solid.trailingAnchor.constraint(equalTo: trailingAnchor),
+            fade.bottomAnchor.constraint(equalTo: topAnchor),
+            fade.heightAnchor.constraint(equalToConstant: Fade.height),
+            fade.leadingAnchor.constraint(equalTo: leadingAnchor),
+            fade.trailingAnchor.constraint(equalTo: trailingAnchor),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            label.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: CounterLine.side),
+        ])
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        update()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() { super.layoutSubviews(); update() }
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) { super.traitCollectionDidChange(previous); update() }
+
+    private func update() {
+        let font = KeyboardBar.font(for: traitCollection)
+        if label.font != font { label.font = font }
+        let text = KeyboardBar.fit(facts, width: safeAreaLayoutGuide.layoutFrame.width - 2 * CounterLine.side, font: font)
+        if label.text != text { label.text = text }
+        label.accessibilityLabel = facts.map { $0.lines.joined(separator: ", ") }
+    }
+}
+
+/// How wide the text runs on the iPad's two columns, until the owner picks one (2026-12-12): «full», the column's
+/// width with the iPhone's margins (the default), or «readable», capped at the system's readable width and centred.
+/// A Debug build on the simulator takes `-merumTextWidth full|readable` at launch, so both can be shot.
+enum TextWidth {
+    case full, readable
+    static let current: TextWidth = {
+        #if DEBUG && targetEnvironment(simulator)
+        if UserDefaults.standard.string(forKey: "merumTextWidth") == "readable" { return .readable }
+        #endif
+        return .full
+    }()
 }

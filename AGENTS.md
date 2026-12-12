@@ -1,7 +1,7 @@
 # AGENTS.md — Merum
 
-Plain-text notes on Mac and iPhone, kept in step through iCloud. Swift, AppKit on the Mac, SwiftUI + UIKit on the
-iPhone, one shared core. Bundle id `com.geragaraza.merum` on both platforms (one App ID), CloudKit container
+Plain-text notes on Mac, iPhone and iPad, kept in step through iCloud. Swift, AppKit on the Mac, SwiftUI + UIKit on
+the iPhone and iPad (one iOS app), one shared core. Bundle id `com.geragaraza.merum` on both platforms (one App ID), CloudKit container
 `iCloud.com.geragaraza.merum`, key-value store `$(TeamIdentifierPrefix)com.geragaraza.merum`.
 
 Speed comes first: a note of one character and a note of ten million characters must feel the same to type, scroll,
@@ -12,7 +12,7 @@ select, paste, undo and switch to. Every choice below that looks unusual is ther
 ```
 shared/   the core, compiled into both apps (no AppKit-only or UIKit-only code except behind #if os(macOS) / os(iOS))
 mac/      the Mac app (AppKit), built by ./build with plain swiftc
-ios/      the iPhone app (XcodeGen project.yml, `ios/make` generates Merum.xcodeproj; the project file is not in git)
+ios/      the iPhone and iPad app (XcodeGen project.yml, `ios/make` generates Merum.xcodeproj; the project file is not in git)
 tests/    core tests runnable on the Mac without Xcode UI (`./test`)
 skills/merum/SKILL.md   copied by ./build into Merum.app/Contents/Resources/SKILL.md
 ```
@@ -22,8 +22,10 @@ skills/merum/SKILL.md   copied by ./build into Merum.app/Contents/Resources/SKIL
 - Mac: Apple silicon, macOS 13 or later (`-target arm64-apple-macos13`). No API newer than 13 without an
   `if #available` path that behaves the same for the person. That is why sync uses plain CloudKit operations, not
   CKSyncEngine (macOS 14).
-- iPhone: iOS 26 or later, iPhone only (`TARGETED_DEVICE_FAMILY 1`, set per target too), laid out from size classes
-  and safe areas only (iPhone Duo).
+- iPhone and iPad: iOS 26 or later, one universal app (`TARGETED_DEVICE_FAMILY "1,2"` in project.yml's base settings
+  and on both targets), laid out from size classes and safe areas only (iPhone Duo). The iPhone turns to portrait and
+  both landscapes, the iPad all four (`UISupportedInterfaceOrientations~ipad`); one window
+  (`UIApplicationSupportsMultipleScenes` false), any size Stage Manager allows.
 
 ## The core (shared/)
 
@@ -283,6 +285,61 @@ Keep both objects alive (the library holds them weakly).
   build products (.gitignore). Trials: `Merum.app/Contents/MacOS/Merum --data DIR --trial SCRIPT` (commands in
   trial.swift's head) writes SCRIPT.out and quits; a private clipboard, nothing of the person's touched. Menu steps in a
   trial are not events and share one undo group; keys are posted events and behave as typed.
+
+## The iPad (ios/app/Split.swift; branch `ipad`, 2026-12-12)
+
+The Mac's layout in touch form, not the iPhone app stretched. The iPhone never runs any of it: SceneDelegate gives the
+iPhone `UIHostingController(RootView)` exactly as before, the iPad a `SplitController`.
+
+- `SplitController`: `UISplitViewController(style: .doubleColumn)`; primary = the list (ListScreen in its own
+  NavigationStack, the split's bar over it hidden), secondary = `NoteController` (EditorScreen hosted, its SwiftUI
+  title and toolbar bridged into the split's navigation bar, which carries the system sidebar button), compact = the
+  iPhone's RootView. A wide window (wider than tall) gets `.tile` + `.oneBesideSecondary` (list beside note), a tall
+  one `.overlay` + `.secondaryOnly` (the list over the note by the sidebar button or the left-edge swipe, Notes'
+  way); set on each change of aspect, so the person's own hide/show holds in between. A compact width (narrow Stage
+  Manager window, Slide Over) collapses to the compact column: the iPhone's stack, unchanged.
+- `Model.split` (set by the scene before the first note is shown, then by the split's collapse/expand delegate calls):
+  true while the two columns are in front. Then there is no push, pop or Back: `path` stays `[.editor]` for the stack
+  it may collapse to, `pushEditor`/`watch` do nothing, Delete shows the neighbour (the list is there). The list's
+  selection is the open note (`ListScreen.openSelection`, rows are not buttons there); a tap opens a note ready to type,
+  `Model.browse` shows one with the keys staying in the list.
+- Top bar over the note: sidebar button, the note's name (rename from its menu), New Note, Undo (held: Redo), Share,
+  «…» (Page Zoom A / % / A, Find in Note, Delete). No Back, no Done. The list column: title, «…» (Select Notes, Sort
+  By), search at its top (`.navigationBarDrawer`, as the iPad's Notes and Mail: the column has no bottom bar there).
+- The counter line (`CounterLine`, Editor.swift): a fixed line at the note's bottom, not the keyboard's accessory
+  (on the iPad that bar lies over the keyboard's shortcut bar and leaves with a floating keyboard); the text views get
+  no inputAccessoryView and the dock is off while split. It stands `keyboardOverlap` above the container's bottom, at
+  least the safe area: `Editors.splitKeyboard` takes the overlap from the keyboard's real frame (willChangeFrame, its
+  own duration and curve; a keyboard not reaching the screen's bottom, i.e. floating, or gone covers nothing). Not the
+  keyboard layout guide: inside the split, under SwiftUI's host, the guide stayed at the safe area's bottom with the
+  keyboard up (simulator, iOS 27.2). The room under the text (`splitInsets`, run after each container layout) is
+  measured from where the line stands, plus the reserve (capped by the note's height, not the window's).
+- Text width (`TextWidth`): «full» (default: the column's width, the system margin for the size class, 20 pt regular)
+  or «readable» (capped at `readableContentGuide`'s width, centred), until the owner picks; a Debug simulator build
+  takes `-merumTextWidth full|readable`.
+- Keys (`KeyMenu`, AppDelegate's actions; iPad only, they show in the menu bar and the ⌘-hold overlay with the Mac's
+  titles): New Note ⌘N (File); Delete Note ⌘⌫ (Edit, only while the list has the keys); Notes List ⌘L, Zoom In ⌘+
+  (⌘= hidden), Zoom Out ⌘−, Actual Size ⌘0 (View, the Mac's steps); ⌘1…⌘9 the first nine notes, titled by name
+  (Window). Undo/Redo ⌘Z ⇧⌘Z and Find ⌘F (G, ⇧G, E) are the system's, through the text view and its find interaction;
+  ⌘F from the list opens Find in Note. ⌘L makes the split first responder: ↑ ↓ move through the notes, Return goes into
+  the text. Checked by a UI test on the A16 simulator (typeKey): ⌘1…⌘3, ⌘N, ⌘Z, ⇧⌘Z, ⌘+ ⌘= ⌘0 ⌘−, ⌘F, ⌘L ↑ ↓ all act;
+  ⌘⌫ could not be checked there (XCUITest's delete key never reaches an app with no text input first responder).
+- No divider double tap: iPadOS 26-27 has no user-resizable split column (a drag on the divider moved nothing).
+- Simulator modes: `-merumCaret` also measures the caret after turns with the keyboard up (programmatic turns where
+  the system allows; an iPad refuses them, so a UI test turns the device and the mode measures each new geometry).
+
+Measured 2026-12-12 (simulator, `SplitTests`, «War and Peace», main-thread time to show incl. layout and flush; stack
+= the iPhone's form, split = the iPad's, same process): open the big note / switch to a small note / back to the big,
+median / max ms — iPhone 18 Pro Max sim (27.2): stack 76.8, 30.9 / 66.4, 42.7 / 61.2; split 74.8, 31.0 / 71.7, 42.3 /
+50.1. iPhone SE sim (26.0): stack 53.8, 21.2 / 59.9, 25.1 / 29.5; split 53.8, 20.3 / 57.8, 24.8 / 27.6.
+iPad (A16) sim (27.2), two runs: stack 115.3 / 95.1, 36.6-37.7 / 71.1-78.2, 35.8-37.6 / 53.9-55.6; split 84.1 /
+83.5, 38.8-39.4 / 71.9, 42.3-53.3 / 58.7-63.6. iPad (9th generation) sim (26.0, loaded): stack 100.1, 38.2 / 84.1,
+45.6 / 74.8; split 77.3, 41.4 / 82.5, 53.6 / 55.2.
+Caret after turns with the software keyboard up (A16, 27.2, `-merumCaret` + a UI test turning the device through all
+four): 48 pt clear of the counter line's fade after typing, Return, a paste and every turn. Open: with no software
+keyboard (a hardware keyboard; the iPad 9 simulator shows none) a paste at the end leaves the caret out of view
+(-1126 pt on iPad 9, and -605 pt on the iPhone 18 Pro Max simulator with main's own build: not the iPad's doing), and
+turns do not bring it back.
 
 ## Behaviour that must not change
 
