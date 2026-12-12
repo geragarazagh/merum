@@ -58,6 +58,7 @@ struct ListScreen: View {
         .navigationTitle(model.selecting ? selectedTitle : "Notes")
         .navigationSubtitle(model.selecting ? "" : (model.rows.isEmpty ? "No Notes" : model.rows.count == 1 ? "1 Note" : "\(model.rows.count) Notes"))
         .modifier(ListSearch(shown: model.listBarShown, split: model.split, query: $model.query))
+        .modifier(SidebarGlass(split: model.split))
         .modifier(ListTitleMode(split: model.split, selecting: model.selecting))
         .toolbar { toolbar }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -157,6 +158,17 @@ struct ListScreen: View {
                 else { content.navigationBarTitleDisplayMode(.large) }
             }
             else { content.navigationBarTitleDisplayMode(selecting ? .inline : .large) }
+        }
+    }
+
+    /// The iPad's list column is the system's sidebar: its glass is drawn over what the column holds, so the list's own
+    /// opaque background (black in dark) came out a light grey there (101,106,109 against Files' and Reminders' 12-24 on
+    /// the A16 simulator, iPadOS 27.2, 2026-12-12 night). Clear, the column is the system's glass, as in Apple's apps.
+    private struct SidebarGlass: ViewModifier {
+        let split: Bool
+        func body(content: Content) -> some View {
+            if split { content.scrollContentBackground(.hidden).containerBackground(.clear, for: .navigation) }
+            else { content }
         }
     }
 

@@ -35,6 +35,7 @@ import UIKit
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        list.view.backgroundColor = .clear   // the sidebar's glass shows through (ListScreen.SidebarGlass)
         (viewController(for: .primary)?.navigationController ?? list.navigationController)?.setNavigationBarHidden(true, animated: false)
     }
 
