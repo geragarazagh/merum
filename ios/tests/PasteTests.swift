@@ -101,7 +101,7 @@ import UniformTypeIdentifiers
     func testCopyCarriesNoBreakAtASoftWrapAndReturnTypesLF() {
         let (model, note, tv) = setUp()
         defer { tv.resignFirstResponder(); tv.removeFromSuperview() }
-        let para = String(repeating: "A soft wrapped paragraph that runs over many lines on a phone. ", count: 6)
+        let para = String(repeating: "A soft wrapped paragraph that runs over many lines on a phone. ", count: 14)   // wraps on an iPad too
         model.editors.replace(tv.selectedRange, with: para, in: tv, kind: .paste)
         // Return as the keyboard types it: the delegate is asked, then insertText.
         if tv.delegate?.textView?(tv, shouldChangeTextIn: tv.selectedRange, replacementText: "\n") ?? true { tv.insertText("\n") }

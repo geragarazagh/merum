@@ -4,7 +4,7 @@
 //                            editing, pins, deletes. Every step checks that the library and the screen agree; the tally
 //                            goes to tmp/monkey.txt.
 //   -merumShots              the notes of the App Store pictures: a book, a picture read as text, everyday notes
-//                            (-shotsOpen N, -shotsSize P, -shotsEmpty, -shotsStart: see shots()).
+//                            (-shotsOpen N, -shotsSize P, -shotsEmpty, -shotsStart, -shotsMany, -shotsNone: see shots()).
 //   -merumCaret              a note typed into at its end (characters, Return, a paste) with the keyboard up: after
 //                            each, the caret's clearance above what covers the text's bottom (the bar's fade) and
 //                            whether it is in view, to tmp/caret.txt; a pause after each phase for a screenshot
@@ -12,7 +12,6 @@
 //                            keyboard up, the window turned all the ways it supports (landscape right, upside down,
 //                            landscape left, portrait), measured after each turn. On the iPad's two columns «what
 //                            covers» is the counter line (Editors.line), not the keyboard's bar.
-//   -merumTextWidth full|readable   the iPad's text width variant (TextWidth, Editor.swift).
 // Both work on the simulator's own store, which they empty first.
 #if DEBUG && targetEnvironment(simulator)
 import UIKit
@@ -155,16 +154,28 @@ import Vision
         _ = make(recognised.isEmpty ? "(nothing recognised)" : recognised)
         _ = make("git log --oneline --graph --all\ngit switch -c release\ngit push -u origin release")
         _ = make("Ideas for the weekend:\n– the river walk at seven\n– finish the chapter on Austerlitz\n– fix the bike's back brake")
+        // -shotsMany: twenty-five more short notes, so the list scrolls.
+        if args.contains("-shotsMany") {
+            for i in 1...25 { _ = make("Short note \(i): a line of plain text.") }
+        }
+        // -shotsNone: no notes at all (the empty library).
+        if args.contains("-shotsNone") { lib.delete(lib.notes) }
         lib.history.undoManager.removeAllActions()
         // -shotsOpen N opens the Nth note of the list (0: the book), -shotsSize P sets the text size.
         if let i = args.firstIndex(of: "-shotsSize"), i + 1 < args.count, let v = Int(args[i + 1]) { lib.textSize = v }
         var target = war
         if args.contains("-shotsEmpty") { target = lib.newNote() }
+        if args.contains("-shotsNone") {
+            model.path = [.editor]
+            model.editors.container.shown?.accessibilityIdentifier = "shots-ready"
+            say("shots ready")
+            return
+        }
         if let i = args.firstIndex(of: "-shotsOpen"), i + 1 < args.count, let k = Int(args[i + 1]), k < lib.notes.count { target = lib.notes[k] }
         model.path = []
         model.show(target)
         model.path = [.editor]
-        // -shotsStart: the note shown from its beginning (long paragraphs, for the iPad's text width variants).
+        // -shotsStart: the note shown from its beginning (its long paragraphs).
         if args.contains("-shotsStart") {
             await pause(1500)
             model.editors.container.shown?.endPending = false   // else the open's «keep the end in view» wins
@@ -235,7 +246,7 @@ import Vision
         }
         phase("return"); await pause(3000)
         model.editors.replace(tv.selectedRange, with: "\n" + lines, in: tv, kind: .paste)
-        await pause(800); measure("paste")
+        await pause(1000); measure("paste")
         phase("paste"); await pause(3000)
         // Turns with the keyboard up and the caret at the end: the caret's line must stay above what covers the bottom.
         // The window is asked to turn each way it supports; where the system refuses (an iPad's full-screen and

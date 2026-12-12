@@ -63,6 +63,7 @@ import UIKit
 
     @objc func newNote(_ sender: Any?) { model.compose() }
     @objc func deleteNote(_ sender: Any?) { model.deleteOpen() }
+    @objc func saveNote(_ sender: Any?) { model.editors.save() }
     @objc func zoomIn(_ sender: Any?) { model.editors.stepTextSize(1) }
     @objc func zoomOut(_ sender: Any?) { model.editors.stepTextSize(-1) }
     @objc func actualSize(_ sender: Any?) { model.editors.stepTextSize(0) }
@@ -78,6 +79,7 @@ import UIKit
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         switch action {
         case #selector(deleteNote(_:)): return split?.listFocused == true && model.open != nil
+        case #selector(saveNote(_:)): return model.open != nil
         case #selector(zoomIn(_:)): return model.textSize < Library.textSizes.last!
         case #selector(zoomOut(_:)): return model.textSize > Library.textSizes.first!
         case #selector(openNoteAtIndex(_:)):

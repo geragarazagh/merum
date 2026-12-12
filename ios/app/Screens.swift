@@ -58,7 +58,7 @@ struct ListScreen: View {
         .navigationTitle(model.selecting ? selectedTitle : "Notes")
         .navigationSubtitle(model.selecting ? "" : (model.rows.isEmpty ? "No Notes" : model.rows.count == 1 ? "1 Note" : "\(model.rows.count) Notes"))
         .modifier(ListSearch(shown: model.listBarShown, split: model.split, query: $model.query))
-        .navigationBarTitleDisplayMode(model.selecting ? .inline : .large)
+        .modifier(ListTitleMode(split: model.split, selecting: model.selecting))
         .toolbar { toolbar }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
@@ -139,6 +139,24 @@ struct ListScreen: View {
         func body(content: Content) -> some View {
             if split { content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always)) }
             else if shown { content.searchable(text: $query) } else { content }
+        }
+    }
+
+    /// The iPhone: a large title, inline while selecting, as Notes. The iPad's list column: the title at the column's
+    /// leading edge, the buttons at its trailing edge (the owner's look at round 1, 2026-12-12: centred between the
+    /// column's edge and the two buttons it read as pushed to the right). iPadOS 27 shows a large title in the column
+    /// as that centred inline one, so there it is `inlineLarge` (title and subtitle leading, in the buttons' row). On
+    /// iPadOS 26.0 `inlineLarge` lost the title altogether in the portrait list over the note, while `large` stands at
+    /// the leading edge under the buttons (simulator shots, 2026-12-12 night), so 26 keeps `large`.
+    private struct ListTitleMode: ViewModifier {
+        let split: Bool
+        let selecting: Bool
+        func body(content: Content) -> some View {
+            if split {
+                if #available(iOS 27, *) { content.toolbarTitleDisplayMode(.inlineLarge) }
+                else { content.navigationBarTitleDisplayMode(.large) }
+            }
+            else { content.navigationBarTitleDisplayMode(selecting ? .inline : .large) }
         }
     }
 

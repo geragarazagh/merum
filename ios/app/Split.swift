@@ -124,36 +124,77 @@ import UIKit
 /// Every Mac key as a command with the Mac's title (menu.swift): they show in iPadOS's menu bar and in the overlay
 /// that holding ⌘ brings up. Only on the iPad: an iPhone with a keyboard keeps what it had (the text's ⌘+ ⌘− ⌘0).
 enum KeyMenu {
-    static func build(_ builder: UIMenuBuilder) {
-        guard builder.system == .main, UIDevice.current.userInterfaceIdiom == .pad else { return }
+    /// Where a group of commands goes in the main menu.
+    enum Place { case fileStart, afterStandardEdit, viewStart, viewEnd, windowEnd }
+
+    /// The commands, by place (a function of their own so a test can read them: KeyTests).
+    static func groups() -> [(Place, [UIKeyCommand])] {
         func key(_ title: String, _ action: Selector, _ input: String, _ mods: UIKeyModifierFlags = .command,
                  _ plist: Any? = nil, hidden: Bool = false) -> UIKeyCommand {
             let c = UIKeyCommand(title: title, action: action, input: input, modifierFlags: mods, propertyList: plist)
             if hidden { c.attributes = .hidden }
             return c
         }
-        // File: New Note (⌘N), as the Mac's File menu.
-        builder.insertChild(UIMenu(options: .displayInline, children: [
-            key("New Note", #selector(AppDelegate.newNote(_:)), "n"),
-        ]), atStartOfMenu: .file)
-        // Edit: Delete Note (⌘⌫ with the list focused), beside the system's Undo, Redo and Find.
-        builder.insertSibling(UIMenu(options: .displayInline, children: [
-            key("Delete Note", #selector(AppDelegate.deleteNote(_:)), UIKeyCommand.inputDelete),
-        ]), afterMenu: .standardEdit)
-        // View: the text size in the Mac's words and steps, and the list.
-        builder.insertChild(UIMenu(options: .displayInline, children: [
-            key("Zoom In", #selector(AppDelegate.zoomIn(_:)), "+"),
-            key("Zoom In", #selector(AppDelegate.zoomIn(_:)), "=", .command, "=", hidden: true),   // a command needs its own propertyList
-            key("Zoom Out", #selector(AppDelegate.zoomOut(_:)), "-"),
-            key("Actual Size", #selector(AppDelegate.actualSize(_:)), "0"),
-        ]), atEndOfMenu: .view)
-        builder.insertChild(UIMenu(options: .displayInline, children: [
-            key("Notes List", #selector(AppDelegate.notesList(_:)), "l"),
-        ]), atStartOfMenu: .view)
-        // Window: ⌘1…⌘9, the first nine notes, named after them (AppDelegate.validate).
-        builder.insertChild(UIMenu(options: .displayInline, children: (0..<9).map { (i: Int) -> UIMenuElement in
-            key("Note \(i + 1)", #selector(AppDelegate.openNoteAtIndex(_:)), "\(i + 1)", .command, i)
-        }), atEndOfMenu: .window)
+        return [
+            // File: New Note (⌘N) and Save… (⌘S), as the Mac's File menu.
+            (.fileStart, [key("New Note", #selector(AppDelegate.newNote(_:)), "n"),
+                          key("Save…", #selector(AppDelegate.saveNote(_:)), "s")]),
+            // Edit: Delete Note (⌘⌫ while the list has the keys), beside the system's Undo, Redo and Find.
+            (.afterStandardEdit, [key("Delete Note", #selector(AppDelegate.deleteNote(_:)), UIKeyCommand.inputDelete)]),
+            // View: the list, then the text size in the Mac's words and steps.
+            (.viewStart, [key("Notes List", #selector(AppDelegate.notesList(_:)), "l")]),
+            (.viewEnd, [
+                key("Zoom In", #selector(AppDelegate.zoomIn(_:)), "+"),
+                // ⌘= is ⌘+ without ⇧ on most layouts; a command needs its own propertyList.
+                key("Zoom In", #selector(AppDelegate.zoomIn(_:)), "=", .command, "=", hidden: true),
+                key("Zoom Out", #selector(AppDelegate.zoomOut(_:)), "-"),
+                key("Actual Size", #selector(AppDelegate.actualSize(_:)), "0"),
+            ]),
+            // Window: ⌘1…⌘9, the first nine notes, named after them (AppDelegate.validate).
+            (.windowEnd, (0..<9).map { (i: Int) in key("Note \(i + 1)", #selector(AppDelegate.openNoteAtIndex(_:)), "\(i + 1)", .command, i) }),
+        ]
+    }
+
+    static func build(_ builder: UIMenuBuilder) {
+        guard builder.system == .main, UIDevice.current.userInterfaceIdiom == .pad else { return }
+        // Plain text: no Format menu (Bold, Italic, Underline, fonts, alignment, writing direction; the direction is
+        // each paragraph's own, shared/direction.swift). Its Bigger ⌘+ and Smaller ⌘− also took the keys of View's
+        // Zoom In and Zoom Out, and UIKit dropped the whole Zoom group for the clash without a word (menu.txt,
+        // simulator 2026-12-12). No Customize Toolbar… (the bars are one fixed set, dev/rules.md section 3), no Paste
+        // and Match Style (every paste is plain already; NoteTextView refuses it).
+        builder.remove(menu: .format)
+        builder.remove(menu: .toolbar)
+        if let edit = builder.menu(for: .standardEdit) {
+            builder.replaceChildren(ofMenu: .standardEdit) { _ in
+                edit.children.filter { ($0 as? UICommand)?.action != #selector(UIResponderStandardEditActions.pasteAndMatchStyle(_:)) }
+            }
+        }
+        for (place, commands) in groups() {
+            let m = UIMenu(options: .displayInline, children: commands)
+            switch place {
+            case .fileStart: builder.insertChild(m, atStartOfMenu: .file)
+            case .afterStandardEdit: builder.insertSibling(m, afterMenu: .standardEdit)
+            case .viewStart: builder.insertChild(m, atStartOfMenu: .view)
+            case .viewEnd: builder.insertChild(m, atEndOfMenu: .view)
+            case .windowEnd: builder.insertChild(m, atEndOfMenu: .window)
+            }
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        // The whole menu bar as built, for a check of titles, groups and keys (tmp/menu.txt).
+        if let root = builder.menu(for: .root) {
+            var out: [String] = []
+            func walk(_ e: UIMenuElement, _ depth: Int) {
+                let pad = String(repeating: "  ", count: depth)
+                if let m = e as? UIMenu { out.append(pad + "[\(m.title)] \(m.identifier.rawValue)\(m.options.contains(.displayInline) ? " inline" : "")"); m.children.forEach { walk($0, depth + 1) } }
+                else if let k = e as? UIKeyCommand { out.append(pad + "\(k.title) ⌘\(k.input ?? "") mods \(k.modifierFlags.rawValue)\(k.attributes.contains(.hidden) ? " hidden" : "")") }
+                else if let c = e as? UICommand { out.append(pad + "\(c.title) (no key)") }
+                else if let a = e as? UIAction { out.append(pad + "\(a.title) (action)") }
+                else { out.append(pad + "\(type(of: e))") }
+            }
+            walk(root, 0)
+            try? out.joined(separator: "\n").write(toFile: NSTemporaryDirectory() + "menu.txt", atomically: true, encoding: .utf8)
+        }
+        #endif
     }
 }
 

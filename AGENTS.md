@@ -314,16 +314,31 @@ iPhone `UIHostingController(RootView)` exactly as before, the iPad a `SplitContr
   keyboard layout guide: inside the split, under SwiftUI's host, the guide stayed at the safe area's bottom with the
   keyboard up (simulator, iOS 27.2). The room under the text (`splitInsets`, run after each container layout) is
   measured from where the line stands, plus the reserve (capped by the note's height, not the window's).
-- Text width (`TextWidth`): «full» (default: the column's width, the system margin for the size class, 20 pt regular)
-  or «readable» (capped at `readableContentGuide`'s width, centred), until the owner picks; a Debug simulator build
-  takes `-merumTextWidth full|readable`.
+- Text width: the note column's full width with the system margin for the size class (20 pt regular), as Notes; no
+  width setting (the owner's choice 2026-12-12 over a text column capped at the readable width).
 - Keys (`KeyMenu`, AppDelegate's actions; iPad only, they show in the menu bar and the ⌘-hold overlay with the Mac's
-  titles): New Note ⌘N (File); Delete Note ⌘⌫ (Edit, only while the list has the keys); Notes List ⌘L, Zoom In ⌘+
+  titles): New Note ⌘N and Save… ⌘S (File; `Editors.save`, the note as «Name.txt» through the Files picker, a
+  temporary copy removed after); Delete Note ⌘⌫ (Edit, only while the list has the keys); Notes List ⌘L, Zoom In ⌘+
   (⌘= hidden), Zoom Out ⌘−, Actual Size ⌘0 (View, the Mac's steps); ⌘1…⌘9 the first nine notes, titled by name
   (Window). Undo/Redo ⌘Z ⇧⌘Z and Find ⌘F (G, ⇧G, E) are the system's, through the text view and its find interaction;
   ⌘F from the list opens Find in Note. ⌘L makes the split first responder: ↑ ↓ move through the notes, Return goes into
-  the text. Checked by a UI test on the A16 simulator (typeKey): ⌘1…⌘3, ⌘N, ⌘Z, ⇧⌘Z, ⌘+ ⌘= ⌘0 ⌘−, ⌘F, ⌘L ↑ ↓ all act;
-  ⌘⌫ could not be checked there (XCUITest's delete key never reaches an app with no text input first responder).
+  the text. The menu bar has no Format menu, no Customize Toolbar…, no Paste and Match Style (`KeyMenu.build`):
+  Format's Bigger ⌘+ / Smaller ⌘− clashed with Zoom In / Zoom Out, and UIKit dropped the whole Zoom group for it
+  without a word. The text view's own ⌘+ ⌘− ⌘0 (`NoteTextView.keyCommands`) are the iPhone's only. Checked by a UI test
+  on the A16 simulator (typeKey): ⌘1…⌘3, ⌘N, ⌘Z, ⇧⌘Z, ⌘+ ⌘= ⌘0 ⌘−, ⌘F, ⌘L ↑ ↓ all act; ⌘⌫'s dispatch by KeyTests
+  (XCUITest's delete key never reaches an app with no text input first responder).
+- Drops (ios/app/Drop.swift, iPad only): the note's `pasteConfiguration` takes every type and `NoteDrops` (its paste
+  delegate) turns each item into text by the paste's rules (a file in place or by URL: its path; text; a link: its
+  address; rich text, PDF: plain text; a picture: Vision's text), one item per line, inserted through
+  `Editors.replace` as one «Paste». A drag inside the note goes the same way. DropTests.
+- After a turn with the caret in view, `caretPending` keeps it in view until the person scrolls, moves the caret or
+  opens Find (`letFindScroll`), and a change of `contentSize` re-places it: the note column passes through other widths
+  (810, 480, 750 pt on an iPad 9 turned to landscape) and the lines above the caret are an estimate of the
+  non-contiguous layout that grows as they are laid out; held for 1 s, the caret ended 296-978 pt under the bottom.
+- List title: `inlineLarge` on iPadOS 27 (leading, in the buttons' row), the plain large title on 26 (`inlineLarge`
+  lost the title in the portrait list over the note there).
+- Tests: EmptyTests and OpenTests drive the iPhone's stack and skip on two columns; SplitFlowTests checks the same on
+  the split (the list instead of Back).
 - No divider double tap: iPadOS 26-27 has no user-resizable split column (a drag on the divider moved nothing).
 - Simulator modes: `-merumCaret` also measures the caret after turns with the keyboard up (programmatic turns where
   the system allows; an iPad refuses them, so a UI test turns the device and the mode measures each new geometry).
@@ -335,11 +350,10 @@ median / max ms — iPhone 18 Pro Max sim (27.2): stack 76.8, 30.9 / 66.4, 42.7 
 iPad (A16) sim (27.2), two runs: stack 115.3 / 95.1, 36.6-37.7 / 71.1-78.2, 35.8-37.6 / 53.9-55.6; split 84.1 /
 83.5, 38.8-39.4 / 71.9, 42.3-53.3 / 58.7-63.6. iPad (9th generation) sim (26.0, loaded): stack 100.1, 38.2 / 84.1,
 45.6 / 74.8; split 77.3, 41.4 / 82.5, 53.6 / 55.2.
-Caret after turns with the software keyboard up (A16, 27.2, `-merumCaret` + a UI test turning the device through all
-four): 48 pt clear of the counter line's fade after typing, Return, a paste and every turn. Open: with no software
-keyboard (a hardware keyboard; the iPad 9 simulator shows none) a paste at the end leaves the caret out of view
-(-1126 pt on iPad 9, and -605 pt on the iPhone 18 Pro Max simulator with main's own build: not the iPad's doing), and
-turns do not bring it back.
+Caret after typing, Return, a paste and turns (`-merumCaret`, a UI test turning the device through all four;
+2026-12-12 night): on two columns 48 pt clear of the counter line's fade on the A16 (27.2, software keyboard), 70 pt on
+the iPad 9 (26.0, no software keyboard) after the paste and after each of six turns; on the iPhones the same as main
+except the paste with no keyboard on the 18 Pro Max (main -605, now +82).
 
 ## Behaviour that must not change
 

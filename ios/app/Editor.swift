@@ -476,6 +476,10 @@ final class EditorDock: UIView {
         tv.undoProxy.textView = tv
         tv.typingAttributes = attributes
         tv.inputAccessoryView = split ? nil : bar
+        if UIDevice.current.userInterfaceIdiom == .pad {   // a drop as a paste (Drop.swift); the iPhone as released
+            tv.pasteConfiguration = NoteDrops.configuration
+            tv.pasteDelegate = drops
+        }
         tv.contentInset.bottom = keyboardInset
         tv.verticalScrollIndicatorInsets.bottom = coveredInset
         views[note.id] = tv
@@ -614,6 +618,7 @@ final class EditorDock: UIView {
 
     func findInNote() {
         guard let tv = container.shown else { return }
+        tv.letFindScroll()
         otherInput = true
         tv.findInteraction?.presentFindNavigator(showingReplace: false)
         otherInput = false
@@ -632,6 +637,39 @@ final class EditorDock: UIView {
         var top = sequence(first: tv as UIResponder, next: \.next).compactMap { $0 as? UIViewController }.first ?? vc
         while let p = top.presentedViewController { top = p }
         top.present(sheet, animated: true)
+    }
+
+    /// ⌘S on the iPad, the Mac's Save…: the open note as «<name>.txt», UTF-8, wherever the system's Files picker puts
+    /// it (the Mac's Ask Each Time; a folder chosen once would need a bookmark kept for good, and the picker opens on
+    /// the place it was last used anyway). The copy handed to the picker is a temporary file, removed once the picker
+    /// is done with it, so the app keeps nothing (dev/rules.md section 3).
+    func save() {
+        guard let tv = container.shown, let note = tv.note, let window = tv.window, let vc = window.rootViewController else { return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let url = dir.appendingPathComponent(Self.fileName(note.title) + ".txt")
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data((tv.textStorage.mutableString as String).utf8).write(to: url, options: .atomic)
+        } catch { return }
+        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        saving = SaveDone(dir: dir)
+        picker.delegate = saving
+        var top = vc
+        while let p = top.presentedViewController { top = p }
+        top.present(picker, animated: true)
+    }
+    private var saving: SaveDone?
+    /// The iPad's drops (Drop.swift); the text views hold their paste delegate weakly.
+    private lazy var drops: NoteDrops = { let d = NoteDrops(); d.editors = self; return d }()
+
+    /// The Mac's rule (mac/save.swift): «/» and «:» are the characters a file name refuses; a leading dot would hide it.
+    static func fileName(_ title: String) -> String {
+        var s = title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        while s.hasPrefix(".") { s.removeFirst() }
+        s = s.trimmingCharacters(in: .whitespaces)
+        if s.isEmpty { s = "Note" }
+        while s.utf8.count > 240 { s.removeLast() }   // APFS takes 255 UTF-8 bytes
+        return s
     }
 
     private static func shareItem(from view: UIView) -> UIBarButtonItem? {
@@ -743,6 +781,7 @@ final class EditorDock: UIView {
     func textViewDidChangeSelection(_ tv: UITextView) {
         guard !editing, tv.markedTextRange == nil else { return }
         (tv as? NoteTextView)?.endPending = false
+        (tv as? NoteTextView)?.caretPending = false
         library.history.breakTyping()
     }
 
@@ -885,15 +924,9 @@ final class NoteTextView: UITextView {
     override func layoutSubviews() {
         let margin: CGFloat = traitCollection.horizontalSizeClass == .regular ? 20 : 16
         let pad = textContainer.lineFragmentPadding
-        var left = safeAreaInsets.left + margin, right = safeAreaInsets.right + margin
-        // The iPad's «readable» variant (TextWidth): the text column capped at the system's readable width, centred
-        // (iPadOS 26-27: 896 pt at the default Dynamic Type, measured 2026-12-12; an 11-inch iPad's note column is
-        // narrower than that unless the list is hidden in landscape).
-        if editors?.split == true, TextWidth.current == .readable {
-            let cap = readableContentGuide.layoutFrame.width
-            let room = bounds.width - left - right
-            if cap > 0, room > cap { left += (room - cap) / 2; right += (room - cap) / 2 }
-        }
+        // The iPad too: the column's full width with these margins, as Notes (the owner's choice 2026-12-12 over a
+        // text column capped at the readable width: «это тебе не книга, это заметки»).
+        let left = safeAreaInsets.left + margin, right = safeAreaInsets.right + margin
         let inset = UIEdgeInsets(top: 8, left: left - pad, bottom: 8, right: right - pad)
         if textContainerInset != inset { textContainerInset = inset }
         super.layoutSubviews()
@@ -954,10 +987,13 @@ final class NoteTextView: UITextView {
         if textContainer.size.width != bounds.width { textContainer.size.width = bounds.width }
         switch a {
         case .caret:
-            // Kept in view until the keyboard has its new frame too (it comes after the turn): placed over the old
-            // orientation's keyboard, the text jumped 7 lines when the keyboard's frame arrived.
+            // Kept in view from now until the person scrolls, moves the caret or types (caretPending), as a note opened
+            // at its end is: the keyboard's new frame comes after the turn (placed over the old orientation's keyboard,
+            // the text jumped 7 lines when it arrived), and on the iPad the note column passes through other widths
+            // first (810, 480, then 750 points on an iPad 9 turned to landscape), so the lines above the caret are an
+            // estimate that grows as they are laid out. Held for a second only, the caret ended 300-980 points under
+            // the bottom (Turns, iPad 9, 2026-12-12 night).
             caretPending = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.caretPending = false }
             scrollCaretIntoView(animated: false)
         case .top(let c, let offset):
             let lm = layoutManager
@@ -1021,8 +1057,12 @@ final class NoteTextView: UITextView {
     /// A note just opened keeps its end in view (Editors.openAtEnd) through the push, the safe area arriving and the
     /// keyboard, until the person scrolls, moves the caret or types.
     var endPending = false
-    /// The caret's line kept in view through a turn (restoreAnchor), until the person scrolls or a second has passed.
+    /// The caret's line kept in view after a turn (restoreAnchor), until the person scrolls, moves the caret or types.
     var caretPending = false
+    /// The layout refines its estimate of the lines not yet laid out: what is kept in view is put back.
+    override var contentSize: CGSize {
+        didSet { if (endPending || caretPending) && contentSize != oldValue { setNeedsLayout() } }
+    }
     override func adjustedContentInsetDidChange() {
         super.adjustedContentInsetDidChange()
         if endPending || caretPending { setNeedsLayout() }
@@ -1064,8 +1104,9 @@ final class NoteTextView: UITextView {
     /// The caret's line into view after an edit the editor makes itself (a paste, a cut, the text of a picture), and
     /// kept there while the layout settles: on a non-contiguous layout the line's place is an estimate until the text
     /// before it is laid out, and a paste of 2,800 characters at the end stopped 291 points short, the caret under the
-    /// bar (measured on the simulator 2026-12-10). Looked at again after the move's animation and once a turn later, until
-    /// nothing moves (at most four times); a drag by the person ends it (scrollViewWillBeginDragging).
+    /// bar (measured on the simulator 2026-12-10). Looked at again after the move's animation and every 50 ms after, until
+    /// the caret's line is in view and nothing moves (at most ~2 s); a drag by the person ends it
+    /// (scrollViewWillBeginDragging).
     func followCaret() {
         scrollCaretIntoView(animated: true)
         following = true
@@ -1074,12 +1115,30 @@ final class NoteTextView: UITextView {
                 guard let self, self.following, n > 0 else { return }
                 let before = self.contentOffset.y
                 self.scrollCaretIntoView(animated: false)
-                if abs(self.contentOffset.y - before) > 0.5 { again(n - 1, after: 0.05) } else { self.following = false }
+                // Done once the caret's line is in view and nothing moved. Not on «nothing moved» alone: with no
+                // keyboard on screen (a hardware keyboard, the iPhone's with the keyboard down) UITextView put the old
+                // offset back right after a move while the text below was still being laid out, so a pass that changed
+                // nothing ended the follow with the caret 600-1,100 points under the bar (2026-12-12, -merumCaret).
+                if abs(self.contentOffset.y - before) > 0.5 || !self.caretLineShown { again(n - 1, after: 0.05) } else { self.following = false }
             }
         }
-        again(4, after: 0.35)
+        again(40, after: 0.35)   // at most ~2 s more
     }
     var following = false
+
+    /// The caret's whole line is above what covers the text's bottom and below its top inset.
+    private var caretLineShown: Bool {
+        let line = caretLine()
+        let a = adjustedContentInset
+        let top = line.minY + textContainerInset.top, bottom = line.maxY + textContainerInset.top
+        return top >= contentOffset.y + a.top - 0.5 && bottom <= contentOffset.y + bounds.height - a.bottom + 0.5
+    }
+
+    /// Find scrolls to its matches: nothing kept in view (a note's end after opening, the caret after a turn) pulls the
+    /// text back from them.
+    func letFindScroll() { endPending = false; caretPending = false }
+    override func find(_ sender: Any?) { letFindScroll(); super.find(sender) }
+    override func findAndReplace(_ sender: Any?) { letFindScroll(); super.findAndReplace(sender) }
 
     override func paste(_ sender: Any?) { MainActor.assumeIsolated { editors?.paste(into: self) } }
     override func copy(_ sender: Any?) { MainActor.assumeIsolated { editors?.copy(from: self) } }
@@ -1093,8 +1152,11 @@ final class NoteTextView: UITextView {
         return super.canPerformAction(action, withSender: sender)
     }
 
+    /// The iPhone with a keyboard: the text's own ⌘+ ⌘− ⌘0. The iPad has them in its menu bar with the Mac's titles
+    /// (KeyMenu); here as well they would show twice in the ⌘-hold overlay.
     override var keyCommands: [UIKeyCommand]? {
-        [UIKeyCommand(title: "Bigger", action: #selector(bigger), input: "+", modifierFlags: .command),
+        if traitCollection.userInterfaceIdiom == .pad { return nil }
+        return [UIKeyCommand(title: "Bigger", action: #selector(bigger), input: "+", modifierFlags: .command),
          UIKeyCommand(title: "Bigger", action: #selector(bigger), input: "=", modifierFlags: .command, attributes: .hidden),
          UIKeyCommand(title: "Smaller", action: #selector(smaller), input: "-", modifierFlags: .command),
          UIKeyCommand(title: "Actual Size", action: #selector(actualSize), input: "0", modifierFlags: .command)]
@@ -1102,6 +1164,15 @@ final class NoteTextView: UITextView {
     @objc private func bigger() { MainActor.assumeIsolated { editors?.stepTextSize(1) } }
     @objc private func smaller() { MainActor.assumeIsolated { editors?.stepTextSize(-1) } }
     @objc private func actualSize() { MainActor.assumeIsolated { editors?.stepTextSize(0) } }
+}
+
+/// Removes the temporary copy ⌘S handed to the Files picker, whether it was saved or cancelled.
+final class SaveDone: NSObject, UIDocumentPickerDelegate {
+    let dir: URL
+    init(dir: URL) { self.dir = dir }
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { clean() }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { clean() }
+    private func clean() { try? FileManager.default.removeItem(at: dir) }
 }
 
 /// What the text views and the window hand out as their undo manager. UIKit's own registrations (UITextView typing,
@@ -1421,17 +1492,4 @@ final class CounterLine: UIView {
         if label.text != text { label.text = text }
         label.accessibilityLabel = facts.map { $0.lines.joined(separator: ", ") }
     }
-}
-
-/// How wide the text runs on the iPad's two columns, until the owner picks one (2026-12-12): «full», the column's
-/// width with the iPhone's margins (the default), or «readable», capped at the system's readable width and centred.
-/// A Debug build on the simulator takes `-merumTextWidth full|readable` at launch, so both can be shot.
-enum TextWidth {
-    case full, readable
-    static let current: TextWidth = {
-        #if DEBUG && targetEnvironment(simulator)
-        if UserDefaults.standard.string(forKey: "merumTextWidth") == "readable" { return .readable }
-        #endif
-        return .full
-    }()
 }

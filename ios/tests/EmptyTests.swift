@@ -17,6 +17,11 @@ import XCTest
     }
 
     // Synchronous on purpose (OpenTests, setUp: the async forms stall the main queue during the waits).
+    override func setUpWithError() throws {
+        // Back and the stack: the iPhone and a compact iPad window; the two columns: SplitFlowTests.
+        if MainActor.assumeIsolated({ Merum.shared.model.split }) { throw XCTSkip("the iPhone's stack") }
+    }
+
     override func setUp() {
         super.setUp()
         MainActor.assumeIsolated {
