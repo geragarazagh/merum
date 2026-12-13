@@ -476,10 +476,10 @@ final class EditorDock: UIView {
         tv.undoProxy.textView = tv
         tv.typingAttributes = attributes
         tv.inputAccessoryView = split ? nil : bar
-        if UIDevice.current.userInterfaceIdiom == .pad {   // a drop as a paste (Drop.swift); the iPhone as released
-            tv.pasteConfiguration = NoteDrops.configuration
-            tv.pasteDelegate = drops
-        }
+        tv.pasteConfiguration = NoteDrops.configuration   // a drop as a paste (Drop.swift)
+        tv.pasteDelegate = drops
+        tv.textDropDelegate = drops
+        tv.textDragDelegate = drops
         tv.contentInset.bottom = keyboardInset
         tv.verticalScrollIndicatorInsets.bottom = coveredInset
         views[note.id] = tv
@@ -659,7 +659,7 @@ final class EditorDock: UIView {
         top.present(picker, animated: true)
     }
     private var saving: SaveDone?
-    /// The iPad's drops (Drop.swift); the text views hold their paste delegate weakly.
+    /// The drops into a note (Drop.swift); the text views hold their paste delegate weakly.
     private lazy var drops: NoteDrops = { let d = NoteDrops(); d.editors = self; return d }()
 
     /// The Mac's rule (mac/save.swift): «/» and «:» are the characters a file name refuses; a leading dot would hide it.
@@ -810,6 +810,26 @@ final class EditorDock: UIView {
         tv.followCaret()
     }
 
+    /// A move inside one note (Drop.swift): UIKit is about to delete the lifted text without telling the delegate. The
+    /// deletion is reported now, in an explicit undo group that the insertion joins (didMove closes it); the edit that
+    /// comes is checked to be exactly this one, else the note's text steps go as for any unreported edit.
+    func willMoveOut(_ range: NSRange, in tv: NoteTextView) -> Bool {
+        guard let n = note(of: tv), range.length > 0, NSMaxRange(range) <= n.storage.length else { return false }
+        library.history.undoManager.beginUndoGrouping()
+        library.history.willReplace(in: n, range: range, with: "", as: .named("Drag"))
+        movingOut = (n, range)
+        return true
+    }
+
+    func didMove() {
+        if let m = movingOut {   // the deletion never came: the step registered for it does not fit the text
+            movingOut = nil
+            library.history.dropText(of: m.note)
+        }
+        library.history.undoManager.endUndoGrouping()
+    }
+    private var movingOut: (note: Note, range: NSRange)?
+
     // Every character change passes here. Text the core writes (undo, another device) takes the note's attributes, and
     // the paragraphs it touches their direction (shared/direction.swift: a paragraph that begins in Hebrew or Arabic sits
     // at the right edge, as on the Mac; a deletion too can turn one, its first letter gone or two paragraphs joined);
@@ -823,6 +843,10 @@ final class EditorDock: UIView {
                 st.setAttributes(attributes, range: range)
             }
             Direction.fix(st, around: range)
+            if let m = movingOut, m.note.storage === st {
+                movingOut = nil
+                if range.length == 0, range.location == m.range.location, delta == -m.range.length { return }
+            }
             if reported { reported = false; return }
             guard library.applying == nil, let n = views.values.first(where: { $0.textStorage === st })?.note,
                   library.contains(n) else { return }

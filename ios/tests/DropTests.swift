@@ -1,4 +1,4 @@
-// The iPad's drops (Drop.swift): each kind of dragged item becomes the text the paste rules give, and the drop lands as
+// The drops into a note, iPad and iPhone (Drop.swift): each kind of dragged item becomes the text the paste rules give, and the drop lands as
 // one «Paste» step through the core. A drag from another app cannot be made in a unit test, so the paste delegate is
 // driven as UIKit drives it: a transform per item (with a stand-in UITextPasteItem), the combine, then performPaste.
 import UIKit
@@ -108,5 +108,20 @@ import XCTest
         XCTAssertEqual(lib.history.undoManager.undoActionName, "Paste")
         lib.history.undoManager.undo()
         XCTAssertEqual(n.storage.string, "start end")
+    }
+
+    /// Every note's text view takes drops as pastes, on the iPhone as on the iPad: the configuration and the delegate
+    /// are set, and the text view's drop interaction is installed. Without the delegate a drop would go in through
+    /// UITextView's own insertion, past the History (the released iPhone's way, which kept text drops only).
+    func testNoteViewTakesDrops() throws {
+        let model = Merum.shared.model, lib = model.library
+        let n = lib.newNote(); n.storage.mutableString.setString("x")
+        defer { lib.delete(lib.notes.filter { $0 === n }) }
+        let tv = model.editors.view(for: n)
+        XCTAssertTrue(tv.pasteDelegate is NoteDrops)
+        XCTAssertEqual(Set(tv.pasteConfiguration?.acceptableTypeIdentifiers ?? []), Set(NoteDrops.configuration.acceptableTypeIdentifiers))
+        let drop = try XCTUnwrap(tv.textDropInteraction)
+        XCTAssertTrue(tv.interactions.contains { $0 === drop })
+        print("drops: idiom \(tv.traitCollection.userInterfaceIdiom.rawValue) drag \(String(describing: tv.textDragInteraction?.isEnabled)) interactions \(tv.interactions.map { String(describing: type(of: $0)) })")
     }
 }

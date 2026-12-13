@@ -333,10 +333,11 @@ iPhone `UIHostingController(RootView)` exactly as before, the iPad a `SplitContr
   without a word. The text view's own ⌘+ ⌘− ⌘0 (`NoteTextView.keyCommands`) are the iPhone's only. Checked by a UI test
   on the A16 simulator (typeKey): ⌘1…⌘3, ⌘N, ⌘Z, ⇧⌘Z, ⌘+ ⌘= ⌘0 ⌘−, ⌘F, ⌘L ↑ ↓ all act; ⌘⌫'s dispatch by KeyTests
   (XCUITest's delete key never reaches an app with no text input first responder).
-- Drops (ios/app/Drop.swift, iPad only): the note's `pasteConfiguration` takes every type and `NoteDrops` (its paste
+- Drops (ios/app/Drop.swift, the iPad and, since 2026-12-13, the iPhone): the note's `pasteConfiguration` takes every type and `NoteDrops` (its paste
   delegate) turns each item into text by the paste's rules (a file in place or by URL: its path; text; a link: its
   address; rich text, PDF: plain text; a picture: Vision's text), one item per line, inserted through
-  `Editors.replace` as one «Paste». A drag inside the note goes the same way. DropTests.
+  `Editors.replace` as one «Paste». A drag inside the note goes the same way, on the iPhone too (UIKit's text drag is
+  on there on iOS 26-27; until 2026-12-13 the iPhone's went in past the History). DropTests.
 - Drags out of the list (`ListScreen.RowDrag`, iPad only): a row's item provider gives the note's text as UTF-8 plain
   text, read only when the drop asks (the Mac's list, sidebar.swift, does the same); `onMove` still reorders in the
   manual order.
