@@ -124,4 +124,235 @@ import XCTest
         XCTAssertTrue(tv.interactions.contains { $0 === drop })
         print("drops: idiom \(tv.traitCollection.userInterfaceIdiom.rawValue) drag \(String(describing: tv.textDragInteraction?.isEnabled)) interactions \(tv.interactions.map { String(describing: type(of: $0)) })")
     }
+
+    // MARK: regression proofs (H2, H3, M1, M2, L2)
+
+    private final class FakeSession: NSObject, UIDragSession, UIDropSession {
+        var items: [UIDragItem] = []
+        var allowsMoveOperation: Bool { true }
+        var isRestrictedToDraggingApplication: Bool { false }
+        var localContext: Any?
+        var localDragSession: (any UIDragSession)? { self }
+        var progressIndicatorStyle: UIDropSessionProgressIndicatorStyle = .default
+        let progress = Progress()
+        func location(in view: UIView) -> CGPoint { .zero }
+        func hasItemsConforming(toTypeIdentifiers typeIdentifiers: [String]) -> Bool { false }
+        func canLoadObjects(ofClass aClass: any NSItemProviderReading.Type) -> Bool { false }
+        func loadObjects(ofClass aClass: any NSItemProviderReading.Type, completion: @escaping ([any NSItemProviderReading]) -> Void) -> Progress {
+            completion([])
+            return progress
+        }
+    }
+
+    private final class FakeDragRequest: NSObject, UITextDragRequest {
+        let dragRange: UITextRange
+        let dragSession: any UIDragSession = FakeSession()
+        var suggestedItems: [UIDragItem] { [] }
+        var existingItems: [UIDragItem] { [] }
+        var isSelected: Bool { true }
+        init(range: UITextRange) { dragRange = range }
+    }
+
+    private final class FakeDropRequest: NSObject, UITextDropRequest {
+        let dropPosition: UITextPosition
+        let suggestedProposal: UITextDropProposal
+        let isSameView: Bool
+        let dropSession: any UIDropSession = FakeSession()
+        init(position: UITextPosition, operation: UIDropOperation = .move, sameView: Bool = true) {
+            dropPosition = position
+            suggestedProposal = UITextDropProposal(operation: operation)
+            isSameView = sameView
+        }
+    }
+
+    private final class ThreadCheckProvider: NSItemProvider, @unchecked Sendable {   // guarded by lock
+        private let lock = NSLock()
+        private var _sawMain = false
+        var sawMain: Bool { lock.lock(); defer { lock.unlock() }; return _sawMain }
+        override var registeredTypeIdentifiers: [String] {
+            if Thread.isMainThread { lock.lock(); _sawMain = true; lock.unlock() }
+            return super.registeredTypeIdentifiers
+        }
+    }
+
+    private func tick(_ s: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
+
+    /// H2 (1): Move 1's 5 s safety timer must be cancelled when Move 1 finishes, or it fires mid-Move 2 and wipes
+    /// the note's text undo history / splits Move 2's undo group.
+    func testMoveTimerFromFirstMoveDoesNotCorruptSecondMove() throws {
+        let lib = Library()
+        let n = lib.newNote(); n.storage.mutableString.setString("first second")
+        tick(0.1)
+        let model = Model(library: lib)
+        let tv = model.editors.view(for: n)
+        let d = NoteDrops(); d.editors = model.editors
+
+        // Move 1 at t = 0: drag "first" (0..5) to the end.
+        let p0 = try XCTUnwrap(tv.position(from: tv.beginningOfDocument, offset: 0))
+        let p5 = try XCTUnwrap(tv.position(from: tv.beginningOfDocument, offset: 5))
+        let r1 = try XCTUnwrap(tv.textRange(from: p0, to: p5))
+        _ = d.textDraggableView(tv, itemsForDrag: FakeDragRequest(range: r1))
+        let end1 = try XCTUnwrap(tv.position(from: tv.beginningOfDocument, offset: 12))
+        d.textDroppableView(tv, willPerformDrop: FakeDropRequest(position: end1))
+        n.storage.replaceCharacters(in: NSRange(location: 0, length: 5), with: "")   // UIKit's unreported source delete
+        let ins1Pos = try XCTUnwrap(tv.position(from: tv.beginningOfDocument, offset: 7))
+        let ins1Range = try XCTUnwrap(tv.textRange(from: ins1Pos, to: ins1Pos))
+        _ = d.textPasteConfigurationSupporting(tv, performPasteOf: NSAttributedString(string: " first"), to: ins1Range)
+        tick(0.1)
+        XCTAssertEqual(n.storage.string, " second first")
+
+        // Wait until just before Move 1's 5 s timer would expire, then start Move 2.
+        tick(4.7)
+        let s1 = try XCTUnwrap(tv.position(from: tv.beginningOfDocument, offset: 1))
+        let s7 = try XCTUnwrap(tv.position(from: tv.beginningOfDocument, offset: 7))
+        let r2 = try XCTUnwrap(tv.textRange(from: s1, to: s7))
+        _ = d.textDraggableView(tv, itemsForDrag: FakeDragRequest(range: r2))
+        let pos0 = try XCTUnwrap(tv.position(from: tv.beginningOfDocument, offset: 0))
+        d.textDroppableView(tv, willPerformDrop: FakeDropRequest(position: pos0))
+        // Cross t = 5.0 s while Move 2 is still awaiting UIKit's delete + paste.
+        tick(0.5)
+        n.storage.replaceCharacters(in: NSRange(location: 1, length: 6), with: "")
+        let ins2Range = try XCTUnwrap(tv.textRange(from: pos0, to: pos0))
+        _ = d.textPasteConfigurationSupporting(tv, performPasteOf: NSAttributedString(string: "second"), to: ins2Range)
+        tick(0.1)
+        XCTAssertEqual(n.storage.string, "second  first")
+
+        let um = lib.history.undoManager
+        XCTAssertEqual(um.undoActionName, "Drag")
+        um.undo(); tick(0.05)
+        XCTAssertEqual(n.storage.string, " second first", "one undo reverses Move 2 as a single step")
+        um.undo(); tick(0.05)
+        XCTAssertEqual(n.storage.string, "first second", "Move 1's undo step survived intact")
+    }
+
+    /// H2 (2): Pressing ⌘Z after UIKit deleted the dragged range but before performPaste must not duplicate text.
+    func testUndoMidMoveDoesNotDuplicateText() throws {
+        let lib = Library()
+        let n = lib.newNote(); n.storage.mutableString.setString("alpha beta")
+        tick(0.1)
+        let model = Model(library: lib)
+        let tv = model.editors.view(for: n)
+        let d = NoteDrops(); d.editors = model.editors
+
+        let p0 = try XCTUnwrap(tv.position(from: tv.beginningOfDocument, offset: 0))
+        let p5 = try XCTUnwrap(tv.position(from: tv.beginningOfDocument, offset: 5))
+        let r = try XCTUnwrap(tv.textRange(from: p0, to: p5))
+        _ = d.textDraggableView(tv, itemsForDrag: FakeDragRequest(range: r))
+        let end = try XCTUnwrap(tv.position(from: tv.beginningOfDocument, offset: 10))
+        d.textDroppableView(tv, willPerformDrop: FakeDropRequest(position: end))
+        n.storage.replaceCharacters(in: NSRange(location: 0, length: 5), with: "")
+        XCTAssertEqual(n.storage.string, " beta")
+
+        // User hits ⌘Z before performPaste arrives: restores "alpha beta".
+        lib.history.undoManager.undo()
+        tick(0.05)
+        XCTAssertEqual(n.storage.string, "alpha beta")
+
+        // Late performPaste from UIKit must be ignored instead of duplicating "alpha".
+        let end2 = try XCTUnwrap(tv.position(from: tv.beginningOfDocument, offset: 10))
+        let ins = try XCTUnwrap(tv.textRange(from: end2, to: end2))
+        _ = d.textPasteConfigurationSupporting(tv, performPasteOf: NSAttributedString(string: "alpha"), to: ins)
+        tick(0.05)
+        XCTAssertEqual(n.storage.string, "alpha beta", "aborted move must not duplicate text")
+    }
+
+    /// H3: Dropping an async item (like a Vision image) into an empty note and switching notes while it runs must
+    /// spare the note from Library.leave and deliver the text into it.
+    func testAsyncDropIntoEmptyNoteSurvivesSwitchingAway() throws {
+        let lib = Library()
+        let other = lib.newNote(); other.storage.mutableString.setString("Other note")
+        let empty = lib.newNote()
+        tick(0.1)
+        let model = Model(library: lib)
+        model.show(empty)
+        model.editors.showCurrent()
+        let tvEmpty = try XCTUnwrap(model.editors.container.shown)
+        XCTAssertTrue(tvEmpty.note === empty)
+
+        let p = NSItemProvider()
+        p.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { done in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) {
+                done(Data("recognized text".utf8), nil)
+            }
+            return nil
+        }
+        let item = Item(p)
+        let drops = try XCTUnwrap(tvEmpty.pasteDelegate as? NoteDrops)
+        drops.textPasteConfigurationSupporting(tvEmpty, transform: item)
+
+        // Switch to another note while the drop's async load is still in flight.
+        model.show(other)
+        model.editors.showCurrent()
+        XCTAssertTrue(lib.contains(empty), "empty note must be spared while drop is in flight")
+
+        let deadline = Date().addingTimeInterval(5)
+        while item.result == nil, !item.none, Date() < deadline { tick(0.02) }
+        XCTAssertTrue(lib.contains(empty), "note remains in library after drop completes")
+        XCTAssertEqual(empty.storage.string, "recognized text", "dropped text delivered into spared note")
+    }
+
+    /// M1: Rich text > PDF > image > non-file URL, regardless of provider registration order (matching Paste).
+    func testRichTextAndImagePrecedenceOverWebURLAndRegistrationOrder() throws {
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).pngData { ctx in
+            UIColor.white.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+        }
+        let rich = NSAttributedString(string: "from rtf", attributes: [.font: UIFont.boldSystemFont(ofSize: 20)])
+        let rtf = try rich.data(from: NSRange(location: 0, length: rich.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+
+        // Provider registers PNG before RTF: RTF must still win over image.
+        let p1 = NSItemProvider()
+        p1.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { done in done(png, nil); return nil }
+        p1.registerDataRepresentation(forTypeIdentifier: UTType.rtf.identifier, visibility: .all) { done in done(rtf, nil); return nil }
+        XCTAssertEqual(transform(p1).result, "from rtf")
+
+        // Provider registers web URL alongside RTF: rich text must win over URL.
+        let url2 = try XCTUnwrap(URL(string: "https://example.com/page"))
+        let p2 = NSItemProvider(object: url2 as NSURL)
+        p2.registerDataRepresentation(forTypeIdentifier: UTType.rtf.identifier, visibility: .all) { done in done(rtf, nil); return nil }
+        XCTAssertEqual(transform(p2).result, "from rtf")
+
+        // Provider registers web URL alongside an image (Safari image drag): Vision text must win over URL.
+        let size = CGSize(width: 900, height: 200)
+        let textPng = UIGraphicsImageRenderer(size: size).pngData { ctx in
+            UIColor.white.setFill(); ctx.fill(CGRect(origin: .zero, size: size))
+            ("Safari web image" as NSString).draw(at: CGPoint(x: 30, y: 60), withAttributes: [.font: UIFont.systemFont(ofSize: 60), .foregroundColor: UIColor.black])
+        }
+        if let cg = Paste.cgImage(textPng) {
+            var direct = ""
+            let done = expectation(description: "Vision")
+            Task { direct = await Paste.recognize(cg); done.fulfill() }
+            wait(for: [done], timeout: 60)
+            if !direct.isEmpty {
+                let url3 = try XCTUnwrap(URL(string: "https://example.com/photo.png"))
+                let p3 = NSItemProvider(object: url3 as NSURL)
+                p3.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { done in done(textPng, nil); return nil }
+                let res = transform(p3).result ?? ""
+                XCTAssertTrue(res.lowercased().contains("safari web image"), "got: \(res)")
+            }
+        }
+    }
+
+    /// M2: NoteDrops.text(of:) must decode payloads off the main thread.
+    func testDropDecodingRunsOffMainThread() {
+        let p = ThreadCheckProvider()
+        p.registerDataRepresentation(forTypeIdentifier: UTType.html.identifier, visibility: .all) { done in
+            DispatchQueue.global().async { done(Data("<p>off main</p>".utf8), nil) }
+            return nil
+        }
+        let item = transform(p)
+        XCTAssertEqual(item.result, "off main")
+        XCTAssertFalse(p.sawMain, "NoteDrops.text(of:) must not run synchronously on the main thread")
+    }
+
+    /// L2: SaveDone cleans up its temporary export directory even if deallocated without a delegate callback.
+    func testSaveDoneCleansTempDirOnDeinit() throws {
+        let dir = tmp.appendingPathComponent("save-leak", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: dir.appendingPathComponent("Note.txt"))
+        do {
+            let done = SaveDone(dir: dir)
+            _ = done
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path), "SaveDone deinit must remove temp directory")
+    }
 }

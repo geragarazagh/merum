@@ -644,21 +644,45 @@ final class EditorDock: UIView {
     /// the place it was last used anyway). The copy handed to the picker is a temporary file, removed once the picker
     /// is done with it, so the app keeps nothing (dev/rules.md section 3).
     func save() {
+        guard saving == nil, !savingPending else { return }
         guard let tv = container.shown, let note = tv.note, let window = tv.window, let vc = window.rootViewController else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let url = dir.appendingPathComponent(Self.fileName(note.title) + ".txt")
-        do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try Data((tv.textStorage.mutableString as String).utf8).write(to: url, options: .atomic)
-        } catch { return }
-        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
-        saving = SaveDone(dir: dir)
-        picker.delegate = saving
-        var top = vc
-        while let p = top.presentedViewController { top = p }
-        top.present(picker, animated: true)
+        let snap = note.textSnapshot
+        let name = Self.fileName(note.title) + ".txt"
+        savingPending = true
+        Task { @MainActor [weak self] in
+            let written: (dir: URL, url: URL)? = await Task.detached(priority: .userInitiated) {
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                let url = dir.appendingPathComponent(name)
+                do {
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try Store.utf8(snap).write(to: url, options: .atomic)
+                    return (dir, url)
+                } catch {
+                    try? FileManager.default.removeItem(at: dir)
+                    return nil
+                }
+            }.value
+            guard let self else {
+                if let written { try? FileManager.default.removeItem(at: written.dir) }
+                return
+            }
+            self.savingPending = false
+            guard let written else { return }
+            var top = vc
+            while let p = top.presentedViewController { top = p }
+            guard !(top is UIDocumentPickerViewController), top.view.window != nil else {
+                try? FileManager.default.removeItem(at: written.dir)
+                return
+            }
+            let picker = UIDocumentPickerViewController(forExporting: [written.url], asCopy: true)
+            let done = SaveDone(dir: written.dir) { [weak self] in self?.saving = nil }
+            self.saving = done
+            picker.delegate = done
+            top.present(picker, animated: true)
+        }
     }
     private var saving: SaveDone?
+    private var savingPending = false
     /// The drops into a note (Drop.swift); the text views hold their paste delegate weakly.
     private lazy var drops: NoteDrops = { let d = NoteDrops(); d.editors = self; return d }()
 
@@ -707,7 +731,7 @@ final class EditorDock: UIView {
 
     // MARK: edits, reported to the History
 
-    private func note(of tv: UITextView) -> Note? {
+    func note(of tv: UITextView) -> Note? {
         guard let t = tv as? NoteTextView, let n = t.note else { return nil }
         model?.adopt(n)
         return n
@@ -828,6 +852,14 @@ final class EditorDock: UIView {
         }
         library.history.undoManager.endUndoGrouping()
     }
+    /// Undo/Redo ran mid-move and already closed/undid the move's group: drop our local tracking without touching History.
+    func abortMove() { movingOut = nil }
+    /// Delivers a drop's PendingPaste directly into its note when the user switched away while Vision/loading ran.
+    func finishPendingDrop(_ p: PendingPaste, with text: String) {
+        reported = true
+        library.finishPaste(p, with: text)
+        reported = false
+    }
     private var movingOut: (note: Note, range: NSRange)?
 
     // Every character change passes here. Text the core writes (undo, another device) takes the note's attributes, and
@@ -865,8 +897,9 @@ final class EditorDock: UIView {
             replace(tv.selectedRange, with: s, in: tv, kind: .paste)
         case .image(let image):
             // A picture is read by Vision (~0.4 s, a minute the first time); the core keeps the paste's place while
-            // the person goes on typing or switches notes, and puts the text in as one «Paste».
-            guard let note = tv.note else { return }
+            // the person goes on typing or switches notes, and puts the text in as one «Paste». Adopt a draft first so
+            // pasting into an empty library is saved, synced and undoable (as on the Mac, mac/editor.swift).
+            guard let note = note(of: tv) else { return }
             let p = library.beginPaste(in: note, replacing: tv.selectedRange)
             Task { @MainActor [weak self] in
                 let text = await Paste.recognize(image)
@@ -1190,13 +1223,18 @@ final class NoteTextView: UITextView {
     @objc private func actualSize() { MainActor.assumeIsolated { editors?.stepTextSize(0) } }
 }
 
-/// Removes the temporary copy ⌘S handed to the Files picker, whether it was saved or cancelled.
+/// Removes the temporary copy ⌘S handed to the Files picker, whether it was saved, cancelled or deallocated early.
 final class SaveDone: NSObject, UIDocumentPickerDelegate {
     let dir: URL
-    init(dir: URL) { self.dir = dir }
+    private var onDone: (() -> Void)?
+    init(dir: URL, onDone: (() -> Void)? = nil) { self.dir = dir; self.onDone = onDone }
+    deinit { try? FileManager.default.removeItem(at: dir) }
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { clean() }
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { clean() }
-    private func clean() { try? FileManager.default.removeItem(at: dir) }
+    private func clean() {
+        try? FileManager.default.removeItem(at: dir)
+        let cb = onDone; onDone = nil; cb?()
+    }
 }
 
 /// What the text views and the window hand out as their undo manager. UIKit's own registrations (UITextView typing,

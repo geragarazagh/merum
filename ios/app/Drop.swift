@@ -18,20 +18,106 @@ import UIKit
 import UniformTypeIdentifiers
 
 @MainActor final class NoteDrops: NSObject, UITextPasteDelegate, UITextDropDelegate, UITextDragDelegate {
-    weak var editors: Editors?
+    weak var editors: Editors? { didSet { observeUndo() } }
     /// The text lifted from a note, while its drag lasts: a drop into the same note is a move (below).
     private var lifted: (view: NoteTextView, range: NSRange)?
     /// A move inside one note under way: the drop's insertion is «Drag», as on the Mac (mac/editor.swift).
     private var moving = false
+    /// Incremented on every move start and abort so a stale timer or transform never interferes with a later move.
+    private var moveGeneration: UInt64 = 0
+    /// Cancellable 5 s fallback timer closing the move's undo group if UIKit never delivers performPaste.
+    private var moveTimer: DispatchWorkItem?
+    /// True when Undo/Redo interrupted an in-flight same-view move so a late performPaste does not duplicate text.
+    private var moveAborted = false
+    /// Where the drop landed (recorded in willPerformDrop), used if the user leaves the note while Vision runs.
+    private var dropLocation: (view: NoteTextView, offset: Int)?
+    /// Pending pastes registered for in-flight drops so Library.leave spares an empty note while Vision runs.
+    private var pendingDrops: [PendingPaste] = []
+    private nonisolated(unsafe) var undoObservers: [NSObjectProtocol] = []
+
+    deinit {
+        for o in undoObservers { NotificationCenter.default.removeObserver(o) }
+    }
+
+    private func observeUndo() {
+        for o in undoObservers { NotificationCenter.default.removeObserver(o) }
+        undoObservers = []
+        guard let um = editors?.library.history.undoManager else { return }
+        let nc = NotificationCenter.default
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            undoObservers.append(nc.addObserver(forName: name, object: um, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.undoDidRun() }
+            })
+        }
+    }
+
+    /// Undo or Redo ran while a same-view drag-move was between source deletion and performPaste: abort the move so
+    /// the pending insertion does not duplicate the restored text.
+    private func undoDidRun() {
+        guard moving else { return }
+        moveTimer?.cancel()
+        moveTimer = nil
+        moving = false
+        moveAborted = true
+        moveGeneration &+= 1
+        editors?.abortMove()
+    }
 
     /// Every kind of item may come in: the delegate decides what text it gives.
     static let configuration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.item.identifier, UTType.content.identifier, UTType.data.identifier])
 
     nonisolated func textPasteConfigurationSupporting(_ supporting: UITextPasteConfigurationSupporting, transform item: UITextPasteItem) {
         let provider = item.itemProvider
-        Task { @MainActor in
-            let text = await Self.text(of: provider)
-            if let text { item.setResult(string: text) } else { item.setNoResult() }
+        MainActor.assumeIsolated {
+            let tv = supporting as? NoteTextView
+            let moveGen: UInt64? = moving ? moveGeneration : nil
+            let pending: PendingPaste?
+            if moveGen == nil, let tv, let editors, let note = editors.note(of: tv) {
+                let loc = (dropLocation?.view === tv ? dropLocation?.offset : nil) ?? tv.selectedRange.location
+                let clamped = min(max(0, loc), note.length)
+                let p = editors.library.beginPaste(in: note, replacing: NSRange(location: clamped, length: 0))
+                pendingDrops.append(p)
+                pending = p
+            } else {
+                pending = nil
+            }
+            let wasShown = tv != nil && editors?.container.shown === tv
+            let wasInWindow = tv?.window != nil
+            let wasCurrent = tv?.note != nil && editors?.model?.current === tv?.note
+            Task { @MainActor [weak self] in
+                let text = await Self.text(of: provider)
+                guard let self else {
+                    if let pending, let editors = tv?.editors { editors.library.cancelPaste(pending) }
+                    if moveGen == nil, let text { item.setResult(string: text) } else { item.setNoResult() }
+                    return
+                }
+                if let moveGen, !(self.moving && self.moveGeneration == moveGen) {
+                    item.setNoResult()
+                    return
+                }
+                guard let text, !text.isEmpty else {
+                    if let pending {
+                        self.pendingDrops.removeAll { $0 === pending }
+                        self.editors?.library.cancelPaste(pending)
+                    }
+                    if let text { item.setResult(string: text) } else { item.setNoResult() }
+                    return
+                }
+                if let pending, let tv, let editors = self.editors {
+                    let leftNote = (wasShown && editors.container.shown !== tv)
+                        || (wasInWindow && tv.window == nil)
+                        || (wasCurrent && editors.model?.current !== pending.note)
+                    if leftNote {
+                        // The user switched notes or returned to the list while Vision/loading ran: deliver into the
+                        // spared note directly through Library.finishPaste so the text is never lost if UIKit skips performPaste.
+                        self.pendingDrops.removeAll { $0 === pending }
+                        editors.finishPendingDrop(pending, with: text)
+                        item.setNoResult()
+                        return
+                    }
+                }
+                item.setResult(string: text)
+            }
         }
     }
 
@@ -47,12 +133,22 @@ import UniformTypeIdentifiers
                                                       performPasteOf attributedString: NSAttributedString,
                                                       to textRange: UITextRange) -> UITextRange {
         MainActor.assumeIsolated {
+            if moveAborted {
+                moveAborted = false
+                return textRange
+            }
             guard let tv = supporting as? NoteTextView, let editors else { return textRange }
             let start = tv.offset(from: tv.beginningOfDocument, to: textRange.start)
             let length = tv.offset(from: textRange.start, to: textRange.end)
             let string = attributedString.string
             editors.replace(NSRange(location: start, length: length), with: string, in: tv, kind: moving ? .named("Drag") : .paste)
             finishMove()
+            if let note = tv.note {
+                let consumed = pendingDrops.filter { $0.note === note }
+                pendingDrops.removeAll { $0.note === note }
+                for p in consumed { editors.library.cancelPaste(p) }
+            }
+            dropLocation = nil
             let n = (string as NSString).length
             guard let a = tv.position(from: tv.beginningOfDocument, offset: start),
                   let b = tv.position(from: a, offset: n), let r = tv.textRange(from: a, to: b) else { return textRange }
@@ -92,16 +188,34 @@ import UniformTypeIdentifiers
 
     nonisolated func textDroppableView(_ view: UIView & UITextDroppable, willPerformDrop drop: UITextDropRequest) {
         MainActor.assumeIsolated {
+            moveAborted = false
+            if let tv = view as? NoteTextView {
+                dropLocation = (tv, tv.offset(from: tv.beginningOfDocument, to: drop.dropPosition))
+            }
+            if moving { finishMove() }
             guard drop.isSameView, drop.suggestedProposal.operation == .move, let l = lifted, l.view === view, let editors else { return }
             moving = editors.willMoveOut(l.range, in: l.view)
             // The insertion comes once the item's text has loaded (after the drag session ended: measured); should it
-            // never come, the group may not stay open.
-            if moving { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.finishMove() } }
+            // never come, the group may not stay open. Cancelled when finishMove runs so it cannot fire on a later move.
+            if moving {
+                moveGeneration &+= 1
+                let gen = moveGeneration
+                let work = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.moveGeneration == gen else { return }
+                        self.finishMove()
+                    }
+                }
+                moveTimer = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
+            }
         }
     }
 
     /// The move's group closes after its insertion (or after 5 s without one).
     private func finishMove() {
+        moveTimer?.cancel()
+        moveTimer = nil
         guard moving else { return }
         moving = false
         editors?.didMove()
@@ -109,42 +223,58 @@ import UniformTypeIdentifiers
 
     // MARK: what an item gives
 
-    /// The text of one dropped item, by the paste's order of forms; nil when nothing reads as text.
-    static func text(of p: NSItemProvider) async -> String? {
-        // A file in place: its path.
-        if let type = p.registeredTypeIdentifiers(fileOptions: [.openInPlace]).first, let url = await inPlaceURL(p, type) {
-            return url.standardizedFileURL.path
-        }
-        if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier), let url = await object(p, NSURL.self) as URL?, url.isFileURL {
-            return url.standardizedFileURL.path
-        }
-        // Text (rich text as its plain string, as UIKit makes it); a drag of the note's own text is this too.
-        if p.canLoadObject(ofClass: NSString.self), let s = await object(p, NSString.self) { return s as String }
-        // A link that is not a file.
-        if p.canLoadObject(ofClass: NSURL.self), let u = await object(p, NSURL.self) as URL? {
-            return u.isFileURL ? u.path : u.absoluteString
-        }
-        // Rich text, a PDF, a picture: from the data.
-        for type in p.registeredTypeIdentifiers {
-            guard let ut = UTType(type) else { continue }
-            if [UTType.rtfd, .rtf, .html, .webArchive].contains(where: ut.conforms(to:)), let d = await data(p, type), let s = Paste.plain(d, type) { return s }
-            if ut.conforms(to: .pdf), let d = await data(p, type), let c = Paste.pdf(d) { return await resolve(c) }
-            if ut.conforms(to: .image), let d = await data(p, type), let i = Paste.cgImage(d) { return await Paste.recognize(i) }
-        }
-        for type in p.registeredTypeIdentifiers {
-            if let d = await data(p, type), let s = Paste.utf8(d) { return s }
-        }
-        return nil
+    /// The text of one dropped item, by the paste's order of forms, decoded off the main thread; nil when nothing reads as text.
+    nonisolated static func text(of p: NSItemProvider) async -> String? {
+        await Task.detached(priority: .userInitiated) {
+            // A file in place: its path.
+            if let type = p.registeredTypeIdentifiers(fileOptions: [.openInPlace]).first, let url = await inPlaceURL(p, type) {
+                return url.standardizedFileURL.path
+            }
+            if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier), let url = await object(p, NSURL.self) as URL?, url.isFileURL {
+                return url.standardizedFileURL.path
+            }
+            // Read any URL upfront so we can recognize when NSString is merely the URL's own text representation
+            // (on iOS, NSURL's item provider also vends plain text equal to url.absoluteString, which otherwise
+            // short-circuits Safari web-image drops before Vision runs).
+            let url: URL? = p.canLoadObject(ofClass: NSURL.self) ? (await object(p, NSURL.self) as URL?) : nil
+            if let url, url.isFileURL { return url.standardizedFileURL.path }
+            // Text (rich text as its plain string, as UIKit makes it); a drag of the note's own text is this too.
+            if p.canLoadObject(ofClass: NSString.self), let s = await object(p, NSString.self) as String?,
+               s != url?.absoluteString {
+                return s
+            }
+            // Separate passes matching shared/paste.swift: rich text > PDF > image > non-file URL > UTF-8 data,
+            // so a web image from Safari (image + URL) runs Vision and sender UTI order cannot reverse precedence.
+            let types = p.registeredTypeIdentifiers
+            for type in types {
+                guard let ut = UTType(type), [UTType.rtfd, .rtf, .html, .webArchive].contains(where: ut.conforms(to:)) else { continue }
+                if let d = await data(p, type), let s = Paste.plain(d, type) { return s }
+            }
+            for type in types {
+                guard let ut = UTType(type), ut.conforms(to: .pdf) else { continue }
+                if let d = await data(p, type), let c = Paste.pdf(d) { return await resolve(c) }
+            }
+            for type in types {
+                guard let ut = UTType(type), ut.conforms(to: .image) else { continue }
+                if let d = await data(p, type), let i = Paste.cgImage(d) { return await Paste.recognize(i) }
+            }
+            // A link that is not a file.
+            if let url { return url.absoluteString }
+            for type in types {
+                if let d = await data(p, type), let s = Paste.utf8(d) { return s }
+            }
+            return nil
+        }.value
     }
 
-    private static func resolve(_ c: Paste.Content) async -> String {
+    private nonisolated static func resolve(_ c: Paste.Content) async -> String {
         switch c {
         case .text(let s): return s
         case .image(let i): return await Paste.recognize(i)
         }
     }
 
-    private static func inPlaceURL(_ p: NSItemProvider, _ type: String) async -> URL? {
+    private nonisolated static func inPlaceURL(_ p: NSItemProvider, _ type: String) async -> URL? {
         await withCheckedContinuation { (k: CheckedContinuation<URL?, Never>) in
             _ = p.loadInPlaceFileRepresentation(forTypeIdentifier: type) { url, inPlace, _ in
                 // A copy made for the drop is deleted by the system after the call: its path would point nowhere.
@@ -153,13 +283,13 @@ import UniformTypeIdentifiers
         }
     }
 
-    private static func object<T: NSItemProviderReading>(_ p: NSItemProvider, _ type: T.Type) async -> T? {
+    private nonisolated static func object<T: NSItemProviderReading>(_ p: NSItemProvider, _ type: T.Type) async -> T? {
         await withCheckedContinuation { (k: CheckedContinuation<T?, Never>) in
             _ = p.loadObject(ofClass: type) { v, _ in k.resume(returning: v as? T) }
         }
     }
 
-    private static func data(_ p: NSItemProvider, _ type: String) async -> Data? {
+    private nonisolated static func data(_ p: NSItemProvider, _ type: String) async -> Data? {
         await withCheckedContinuation { (k: CheckedContinuation<Data?, Never>) in
             _ = p.loadDataRepresentation(forTypeIdentifier: type) { d, _ in k.resume(returning: d) }
         }

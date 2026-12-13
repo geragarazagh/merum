@@ -123,4 +123,25 @@ import UniformTypeIdentifiers
         sys.copy(nil)
         XCTAssertEqual(UIPasteboard.general.string, para + "\n")
     }
+
+    /// H4: Pasting a picture into an empty library (draft) must adopt the draft so it is saved, synced and undoable.
+    func testImagePasteIntoEmptyLibraryAdoptsDraft() throws {
+        let lib = Library()
+        XCTAssertTrue(lib.notes.isEmpty)
+        let model = Model(library: lib)
+        let draft = try XCTUnwrap(model.draft)
+        XCTAssertNil(model.open)
+        let tv = model.editors.view(for: draft)
+
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 120)).image { ctx in
+            UIColor.white.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 120))
+            ("Draft paste" as NSString).draw(at: CGPoint(x: 20, y: 30), withAttributes: [.font: UIFont.systemFont(ofSize: 40), .foregroundColor: UIColor.black])
+        }
+        UIPasteboard.general.image = img
+        model.editors.paste(into: tv)
+        tick(0.1)
+        XCTAssertTrue(lib.contains(draft), "pasting an image into an empty library must adopt the draft into Library")
+        XCTAssertTrue(model.open === draft, "adopted draft becomes model.open")
+        XCTAssertNil(model.draft)
+    }
 }
