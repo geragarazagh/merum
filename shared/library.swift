@@ -293,7 +293,7 @@ import UIKit
         if let pinned, pinned != note.pinned { note.pinned = pinned; changed = true; listMoved = true }
         if let title, title != note.title { note.title = title; changed = true; titleMoved = true }
         if let renamed, renamed != note.renamed { note.renamed = renamed; changed = true }
-        if let created, created != note.created { note.created = created; changed = true; listMoved = sort == .created }
+        if let created, created != note.created { note.created = created; changed = true; listMoved = listMoved || sort == .created }
         if let modified, modified != note.modified { note.modified = modified; changed = true; listMoved = listMoved || sort == .edited }
         if let position, position != note.position { note.position = position; changed = true; listMoved = listMoved || sort == .manual }
         if changed { store?.noteMetaChanged(note.id) }

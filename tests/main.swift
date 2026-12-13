@@ -236,6 +236,21 @@ func testOrdinal() {
         eq(CloudKitDatabase.note(rec)?.pinned, false)
         rec["pinned"] = 1 as NSNumber
         eq(CloudKitDatabase.note(rec)?.pinned, true)
+        // Remote pin alongside a created-date tweak must still resort and post .list under non-.created sorts (M6).
+        for sort in [Library.Sort.manual, .edited] {
+            let rl = Library()
+            let r1 = rl.newNote(), r2 = rl.newNote()
+            rl.sort = sort
+            var listPosted = false
+            let obs = NotificationCenter.default.addObserver(forName: Library.didChange, object: rl, queue: nil) { note in
+                if case .list? = note.userInfo?[Library.changeKey] as? Library.Change { listPosted = true }
+            }
+            defer { NotificationCenter.default.removeObserver(obs) }
+            _ = rl.updateRemote(r2, title: nil, renamed: nil, created: r2.created.addingTimeInterval(0.001),
+                                modified: nil, position: nil, pinned: true)
+            check(listPosted, "remote pin with created change posts .list under \(sort)")
+            eq(rl.notes.map(\.id), [r2.id, r1.id], "remote pin moves note to pinned group under \(sort)")
+        }
     }
 }
 
@@ -791,6 +806,8 @@ final class FakeServer: @unchecked Sendable {
     var failModify: [CloudError] = []
     /// Texts over this many UTF-16 units come down without their text (an asset not downloaded).
     var assetLimit = Int.max
+    /// Texts over this many UTF-16 units lose their text on serverRecordChanged conflicts (CloudKit omits CKAsset on conflict records).
+    var conflictAssetLimit = Int.max
     /// Deletions the next fetch reports although the records are there (a stale tombstone, a record made again).
     var staleDeletions: [UUID] = []
     var modifies = 0, savedTexts = 0
@@ -848,7 +865,12 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         for n in save {
             if let current = server.records[n.id] {
                 // CloudKit's ifServerRecordUnchanged: the client must name the server's current change tag.
-                guard n.tag == current.tag else { saved[n.id] = .conflict(server: current); continue }
+                guard n.tag == current.tag else {
+                    var s = current
+                    if let t = s.text, t.length > server.conflictAssetLimit { s.text = nil }
+                    saved[n.id] = .conflict(server: s)
+                    continue
+                }
                 var r = n
                 if r.text == nil { r.text = current.text } else { server.savedTexts += 1 }
                 server.version[n.id, default: 0] += 1
@@ -1409,6 +1431,61 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         await inFlight.value
         eq(concurrent, .newData, "push during active run waits for re-fetch")
         eq(b.lib.note(id: n2.id)?.text, "while running")
+    }
+
+    await agroup("Sync: big-note conflict without CKAsset fetches missing text and retries if still unavailable") {
+        let server = FakeServer()
+        let a = Device(server), b = Device(server)
+        let n = a.lib.newNote()
+        edit(a.lib, n, NSRange(location: 0, length: 0), "line one\nline two\n"); endEvent()
+        await settle([a, b])
+        guard let nb = b.lib.note(id: n.id) else { check(false, "note synced to B"); return }
+        // A uploads a new version; B edits locally without fetching first, so B's upload hits a conflict whose
+        // serverRecord omits the CKAsset (text == nil), while db.fetch returns the full asset.
+        edit(a.lib, n, NSRange(location: 9, length: 4), "LINE"); await a.run()
+        edit(b.lib, nb, NSRange(location: 0, length: 4), "LINE")
+        server.conflictAssetLimit = 5
+        await b.run()
+        eq(nb.text, "LINE one\nLINE two\n", "conflict fetches missing asset and merges in the same pass")
+        eq(server.records[n.id]?.text, "LINE one\nLINE two\n", "merged text uploaded without stranding")
+        check(b.sync.idle, "nothing left stranded after conflict resolution")
+        // If db.fetch also drops the asset transiently, Sync schedules a retry instead of going idle forever.
+        edit(a.lib, n, NSRange(location: 9, length: 4), "L2"); await a.run()
+        edit(b.lib, nb, NSRange(location: 0, length: 4), "L1")
+        server.assetLimit = 5
+        b.sync.autorun = true
+        await b.run()
+        check(b.sync.retryScheduled, "schedules a backoff retry when asset stays unavailable")
+        check(!b.sync.idle, "still not idle while asset is missing and retry is scheduled")
+        b.sync.autorun = false
+        server.assetLimit = .max
+        server.conflictAssetLimit = .max
+        await b.run()
+        eq(nb.text, "L1 one\nL2 two\n", "recovers and merges once asset becomes available")
+    }
+
+    await agroup("Sync: deleting a large note during off-thread merge does not erase remote edits") {
+        let server = FakeServer()
+        let a = Device(server), b = Device(server)
+        let pad = String(repeating: "alpha beta gamma delta\n", count: 5_000)   // ~115 K chars (>200 K combined)
+        let n = a.lib.newNote()
+        edit(a.lib, n, NSRange(location: 0, length: 0), pad + "TAIL"); endEvent()
+        await settle([a, b])
+        guard let nb = b.lib.note(id: n.id) else { check(false, "note synced to B"); return }
+        // A edits the tail and uploads v2; B edits the head so B has dirtyText.
+        edit(a.lib, n, NSRange(location: n.length - 4, length: 4), "REMOTE_EDIT"); await a.run()
+        edit(b.lib, nb, NSRange(location: 0, length: 5), "LOCAL")
+        guard let remoteRec = server.records[n.id] else { check(false, "server record exists"); return }
+        // Start receive (which hops off the main thread to merge >200 K chars), then delete the note locally mid-merge.
+        let task = Task { @MainActor in await b.sync.receive(remoteRec) }
+        await Task.yield()
+        b.lib.delete([nb]); endEvent()
+        await task.value
+        // B now runs upload: pre-delete check must see the server tag is newer than B's last merged tag and preserve A's edit.
+        await b.run()
+        check(server.records[n.id] != nil, "remote unmerged edits must not be deleted on the server")
+        check((server.records[n.id]?.text as String?)?.hasSuffix("REMOTE_EDIT") == true, "server keeps A's edit")
+        check(b.lib.note(id: n.id)?.text.hasSuffix("REMOTE_EDIT") == true, "A's edit restored locally")
     }
 }
 

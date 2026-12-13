@@ -239,6 +239,8 @@ enum PushOutcome: Equatable {
 
     /// Waiting work, for tests: nothing to send and nothing running.
     var idle: Bool { !running && dirtyText.isEmpty && dirtyFields.isEmpty && deletes.isEmpty && timer == nil }
+    /// Whether a delayed pass (debounce or retry) is scheduled, for tests.
+    var retryScheduled: Bool { timer != nil }
 
     // MARK: from the library
 
@@ -327,7 +329,7 @@ enum PushOutcome: Equatable {
             again = false
             do {
                 try await pass()
-                backoff = 0
+                if missing.isEmpty { backoff = 0 }
             } catch let e as CloudError {
                 failure = e
                 handle(e)
@@ -336,6 +338,11 @@ enum PushOutcome: Equatable {
                 handle(.other("\(error)"))
             }
         } while again && failure == nil
+        if failure == nil && !missing.isEmpty {
+            // A record's asset still failed to come down after fetchMissing: retry with backoff rather than stranding.
+            backoff = min(max(backoff * 2, 5), 300)
+            schedule(after: backoff)
+        }
         running = false
         library.store?.syncChanged()
         onRunEnded?(failure)
@@ -365,8 +372,18 @@ enum PushOutcome: Equatable {
             fetchWanted = false
             do { try await fetchChanges() } catch { fetchWanted = true; throw error }
         }
-        if !missing.isEmpty { try await fetchMissing() }
-        try await upload()
+        var triedMissing: Set<UUID> = []
+        while true {
+            let toFetch = missing.subtracting(triedMissing)
+            if !toFetch.isEmpty {
+                triedMissing.formUnion(toFetch)
+                try await fetchMissing(toFetch)
+            }
+            try await upload()
+            // A conflict on a big note (CKError.serverRecordChanged omits CKAsset) puts its id into `missing`:
+            // fetch that asset and upload the merged result in this pass instead of stranding it.
+            if missing.subtracting(triedMissing).isEmpty { break }
+        }
     }
 
     private func handle(_ e: CloudError) {
@@ -411,12 +428,20 @@ enum PushOutcome: Equatable {
         } while true
     }
 
-    private func fetchMissing() async throws {
-        let ids = Array(missing)
+    private func fetchMissing(_ batch: Set<UUID>) async throws {
+        let ids = Array(batch)
         let found = try await db.fetch(ids)
-        // An id with no record is dropped; a record whose text still does not come is asked for again next run.
-        missing = Set(ids.filter { found[$0] != nil && found[$0]?.text == nil })
-        for r in found.values where r.text != nil { await receive(r) }
+        // An id with no record is dropped; a record whose text still does not come stays in `missing` for a retry.
+        for id in ids {
+            if let r = found[id] {
+                if r.text != nil {
+                    missing.remove(id)
+                    await receive(r)
+                }
+            } else {
+                missing.remove(id)
+            }
+        }
     }
 
     /// A record from the server: a new note, a change to one, or this device's own upload coming back.
@@ -429,9 +454,21 @@ enum PushOutcome: Equatable {
             missing.insert(r.id)
             return
         }
-        metas[r.id] = r.meta; tags[r.id] = r.tag
         let position = Sync.sane(r.position), created = Sync.sane(r.created), modified = Sync.sane(r.modified)
         if let n = library.note(id: r.id) {
+            let local = n.textSnapshot
+            let mergedText: NSString?
+            if local.isEqual(to: remote as String) {
+                mergedText = nil
+            } else if dirtyText.contains(r.id) {
+                guard let merged = await merge(n, base: bases[r.id], local: local, remote: remote) else { return }
+                mergedText = merged
+            } else {
+                mergedText = remote
+            }
+            // Advance metas/tags only once any async merge succeeded and the note is still in the library: updating
+            // tags before an off-thread merge let a delete mid-merge pass upload()'s tag check and erase remote edits.
+            metas[r.id] = r.meta; tags[r.id] = r.tag
             let fieldsDirty = dirtyFields.contains(r.id)
             if !fieldsDirty {
                 if library.updateRemote(n, title: r.title, renamed: r.renamed, created: created, modified: nil, position: position,
@@ -439,17 +476,16 @@ enum PushOutcome: Equatable {
                     remoteChanges += 1
                 }
             }
-            let local = n.textSnapshot
-            if local.isEqual(to: remote as String) {
+            if let merged = mergedText {
+                let wasDirty = dirtyText.contains(r.id)
+                if library.applyRemote(n, text: merged, modified: nil) { remoteChanges += 1 }
+                if wasDirty {
+                    if merged.isEqual(to: remote as String) { clearText(r.id) }
+                    else { bases[r.id] = remote; library.store?.baseChanged(r.id) }
+                }
+            } else {
                 // The same text (this device's own upload coming back, or the same edit made on both).
                 clearText(r.id)
-            } else if dirtyText.contains(r.id) {
-                guard let merged = await merge(n, base: bases[r.id], local: local, remote: remote) else { return }
-                if library.applyRemote(n, text: merged, modified: nil) { remoteChanges += 1 }
-                if merged.isEqual(to: remote as String) { clearText(r.id) }
-                else { bases[r.id] = remote; library.store?.baseChanged(r.id) }
-            } else {
-                if library.applyRemote(n, text: remote, modified: nil) { remoteChanges += 1 }
             }
             if !fieldsDirty && !dirtyText.contains(r.id) {
                 if library.updateRemote(n, title: nil, renamed: nil, created: nil, modified: modified, position: nil) {
@@ -457,6 +493,7 @@ enum PushOutcome: Equatable {
                 }
             }
         } else if deletes.contains(r.id) {
+            metas[r.id] = r.meta; tags[r.id] = r.tag
             // Deleted here and not yet sent. If another device changed it since this one last saw it, the change
             // wins over the delete: the note comes back with that text.
             guard knownTag != nil, knownTag != r.tag else { return }
@@ -464,6 +501,7 @@ enum PushOutcome: Equatable {
             library.insertRemote(note(from: r, text: remote))
             remoteChanges += 1
         } else {
+            metas[r.id] = r.meta; tags[r.id] = r.tag
             library.insertRemote(note(from: r, text: remote))
             remoteChanges += 1
         }
@@ -579,7 +617,7 @@ enum PushOutcome: Equatable {
                     guard let r = current[id] else { deletes.remove(id); metas[id] = nil; tags[id] = nil; continue }
                     if r.tag != tags[id] {
                         // Changed elsewhere: comes back; not yet, and not deleted either, while its text is missing.
-                        if r.text != nil { await receive(r) }
+                        if r.text != nil { await receive(r) } else { missing.insert(id) }
                     } else {
                         keep.append(id)
                     }
