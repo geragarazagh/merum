@@ -34,11 +34,13 @@ struct ListScreen: View {
 
     var body: some View {
         @Bindable var model = model
-        List(selection: model.split && !model.selecting ? openSelection : $model.selection) {
+        // The iPad's two columns: no list selection outside Select Notes; the open note is marked (OpenMark) and a
+        // tap on a row opens it, as the rows of Notes' and Messages' lists on the iPad.
+        List(selection: model.split && !model.selecting ? nil : $model.selection) {
             let shown = model.shownRows
             let pinned = shown.filter(\.pinned), rest = shown.filter { !$0.pinned }
             if !pinned.isEmpty {
-                Section("Pinned") { rows(pinned, pinned: true) }   // Notes' own heading
+                Section { rows(pinned, pinned: true) } header: { Text("Pinned").padding(.leading, model.split ? OpenMark.inset : 0) }   // Notes' own heading
             }
             Section { rows(rest, pinned: false) }
         }
@@ -72,22 +74,14 @@ struct ListScreen: View {
         }
     }
 
-    /// The iPad's two columns: the list's selection is the note open beside it, as in Notes; a tap opens it ready to
-    /// type, the keyboard's arrows move through the notes with the focus staying in the list (Model.browse).
-    private var openSelection: Binding<Set<UUID>> {
-        Binding(get: { model.current.map { [$0.id] } ?? [] }, set: { new in
-            guard let id = new.first(where: { $0 != model.current?.id }) else { return }
-            if SplitController.current?.listFocused == true { model.browse(id) } else { model.open(id) }
-        })
-    }
-
     /// Notes' row: the name, then the time it was edited and the first text, as much as fits.
-    private func label(_ row: Row) -> some View {
+    /// `open`: the iPad's open note, white on the accent (OpenMark).
+    private func label(_ row: Row, open: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(row.title).font(.headline).lineLimit(1).foregroundStyle(Color.primary)
+            Text(row.title).font(.headline).lineLimit(1).foregroundStyle(open ? Color.white : Color.primary)
             Text(NoteDate.text(row.modified) + "  " + (row.preview.isEmpty ? "No additional text" : row.preview))
                 .font(.subheadline)
-                .foregroundStyle(Color(uiColor: .secondaryLabel))   // not the button's tint
+                .foregroundStyle(open ? Color.white.opacity(0.85) : Color(uiColor: .secondaryLabel))   // not the button's tint
                 .lineLimit(1)
         }
         .padding(.vertical, 2)
@@ -96,12 +90,15 @@ struct ListScreen: View {
     }
 
     @ViewBuilder private func rows(_ list: [Row], pinned: Bool) -> some View {
-        ForEach(list) { row in
-            Group {
-                // On the iPad's two columns the list's own selection opens the row (openSelection); a button there
-                // would take the tap from it and leave the open note unmarked.
-                if model.split { label(row) } else { Button { model.open(row.id) } label: { label(row) } }
-            }
+        // The iPad: the open note, and the separators that would touch its mark, as Notes draws its selected row.
+        let openID = model.split && !model.selecting ? model.current?.id : nil
+        let openAt = list.firstIndex { $0.id == openID }
+        ForEach(Array(list.enumerated()), id: \.element.id) { i, row in
+            let isOpen = openAt == i
+            Button { model.open(row.id) } label: { label(row, open: isOpen) }
+            .listRowBackground(isOpen ? OpenMark() : nil)
+            .modifier(OpenMarkInsets(split: model.split))
+            .listRowSeparator(openAt.map { $0 == i || $0 == i + 1 } == true ? .hidden : .automatic, edges: .bottom)
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 // Notes' orange pin.
                 Button { model.togglePin([row.id]) } label: {
@@ -174,20 +171,16 @@ struct ListScreen: View {
         }
     }
 
-    /// The iPhone: a large title, inline while selecting, as Notes. The iPad's list column: the title at the column's
-    /// leading edge, the buttons at its trailing edge (the owner's look at round 1, 2026-12-12: centred between the
-    /// column's edge and the two buttons it read as pushed to the right). iPadOS 27 shows a large title in the column
-    /// as that centred inline one, so there it is `inlineLarge` (title and subtitle leading, in the buttons' row). On
-    /// iPadOS 26.0 `inlineLarge` lost the title altogether in the portrait list over the note, while `large` stands at
-    /// the leading edge under the buttons (simulator shots, 2026-12-12 night), so 26 keeps `large`.
+    /// The iPhone: a large title, inline while selecting, as Notes. The iPad's list column: Notes' own form there, the
+    /// title and the count as one small block at the column's leading edge, the buttons at its trailing edge (the
+    /// editor role puts an inline title leading; App Store pictures of Notes on iPadOS 27, 2026-12-13). It replaced
+    /// `inlineLarge` (27) and `large` (26), whose bold title stood a size above Notes' and above the rows' names; the
+    /// owner's look at round 1 (2026-12-12) asked for the title leading, not centred between the edge and the buttons.
     private struct ListTitleMode: ViewModifier {
         let split: Bool
         let selecting: Bool
         func body(content: Content) -> some View {
-            if split {
-                if #available(iOS 27, *) { content.toolbarTitleDisplayMode(.inlineLarge) }
-                else { content.navigationBarTitleDisplayMode(.large) }
-            }
+            if split { content.navigationBarTitleDisplayMode(.inline).toolbarRole(.editor) }
             else { content.navigationBarTitleDisplayMode(selecting ? .inline : .large) }
         }
     }
@@ -198,8 +191,30 @@ struct ListScreen: View {
     private struct SidebarGlass: ViewModifier {
         let split: Bool
         func body(content: Content) -> some View {
-            if split { content.scrollContentBackground(.hidden).containerBackground(.clear, for: .navigation) }
+            // Plain rows on the glass, as Notes' and Messages' lists on the iPad (the inset cards are the iPhone's).
+            if split { content.listStyle(.plain).scrollContentBackground(.hidden).containerBackground(.clear, for: .navigation) }
             else { content }
+        }
+    }
+
+    /// The open note's row on the iPad: the accent under it, inset from the column's edges, as the selected row of
+    /// Notes and Messages on iPadOS 27 (measured on their pictures: 16 pt from each edge, corners about 18 pt on a
+    /// 60-pt row in Notes).
+    private struct OpenMark: View {
+        static let inset: CGFloat = 16
+        var body: some View {
+            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.accentColor).padding(.horizontal, Self.inset)
+        }
+    }
+
+    /// The iPad's rows keep the mark's inset again inside it, so the text stands clear of the accent's edge and the
+    /// separators start under the text.
+    private struct OpenMarkInsets: ViewModifier {
+        let split: Bool
+        func body(content: Content) -> some View {
+            if split {
+                content.listRowInsets(EdgeInsets(top: 6, leading: 2 * OpenMark.inset, bottom: 6, trailing: 2 * OpenMark.inset))
+            } else { content }
         }
     }
 

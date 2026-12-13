@@ -297,12 +297,17 @@ iPhone `UIHostingController(RootView)` exactly as before, the iPad a `SplitContr
   iPhone's RootView. A wide window (wider than tall) gets `.tile` + `.oneBesideSecondary` (list beside note), a tall
   one `.overlay` + `.secondaryOnly` (the list over the note by the sidebar button or the left-edge swipe, Notes'
   way); set on each change of aspect, so the person's own hide/show holds in between. A compact width (narrow Stage
-  Manager window, Slide Over) collapses to the compact column: the iPhone's stack, unchanged.
+  Manager window, Slide Over) collapses to the compact column: the iPhone's stack, unchanged. On collapse the split
+  gives up the input it holds for the list's keys (else the stack's dock could not take it: no counter, no New Note).
+  Measured in Windowed Apps (A16 simulator, iPadOS 27.2, 2026-12-13, corner dragged slowly): 1044, 826 and 823 pt
+  wide two columns; 792 x 820 the note with the list over it (taller than wide); 609, 602, 583, 436, 414, 397 and
+  375 pt the stack. Files dragged from Files' On My iPad (a .txt, a .png) land as their full paths.
 - `Model.split` (set by the scene before the first note is shown, then by the split's collapse/expand delegate calls):
   true while the two columns are in front. Then there is no push, pop or Back: `path` stays `[.editor]` for the stack
-  it may collapse to, `pushEditor`/`watch` do nothing, Delete shows the neighbour (the list is there). The list's
-  selection is the open note (`ListScreen.openSelection`, rows are not buttons there); a tap opens a note ready to type,
-  `Model.browse` shows one with the keys staying in the list.
+  it may collapse to, `pushEditor`/`watch` do nothing, Delete shows the neighbour (the list is there). The list
+  has no selection outside Select Notes: plain rows on the sidebar's glass, the open note marked by the accent under
+  white text (`ListScreen.OpenMark`, Notes' and Messages' selected row on iPadOS 27), a tap on a row opens it ready to
+  type, ⌘L's arrows show one with the keys staying in the list (`Model.browse`).
 - Top bar over the note: sidebar button, the note's name (rename from its menu), New Note, Undo (held: Redo), Share,
   «…» (Page Zoom A / % / A, Find in Note, Delete). No Back, no Done. The list column: title, «…» (Select Notes, Sort
   By), search at its top (`.navigationBarDrawer`, as the iPad's Notes and Mail: the column has no bottom bar there).
@@ -350,8 +355,8 @@ iPhone `UIHostingController(RootView)` exactly as before, the iPad a `SplitContr
   opens Find (`letFindScroll`), and a change of `contentSize` re-places it: the note column passes through other widths
   (810, 480, 750 pt on an iPad 9 turned to landscape) and the lines above the caret are an estimate of the
   non-contiguous layout that grows as they are laid out; held for 1 s, the caret ended 296-978 pt under the bottom.
-- List title: `inlineLarge` on iPadOS 27 (leading, in the buttons' row), the plain large title on 26 (`inlineLarge`
-  lost the title in the portrait list over the note there).
+- List title: inline with the editor role (`ListTitleMode`), title and count as one small block at the column's leading
+  edge, Notes' own form there; `inlineLarge` (27) and `large` (26) before 2026-12-13 stood a size above it.
 - Tests: EmptyTests and OpenTests drive the iPhone's stack and skip on two columns; SplitFlowTests checks the same on
   the split (the list instead of Back).
 - No divider double tap: iPadOS 26-27 has no user-resizable split column (a drag on the divider moved nothing).

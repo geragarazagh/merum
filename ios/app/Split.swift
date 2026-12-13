@@ -65,6 +65,10 @@ import UIKit
     // MARK: the form in front
 
     func splitViewController(_ svc: UISplitViewController, topColumnForCollapsingToProposedTopColumn proposed: UISplitViewController.Column) -> UISplitViewController.Column {
+        // The split holds the input on two columns whenever no text does (the list's keys); collapsed it can hold
+        // nothing, and kept as first responder it stopped the stack's dock from taking the input: a window narrowed to
+        // the stack showed the note with no counter and no New Note (dock trace, A16 simulator, 2026-12-13).
+        if isFirstResponder { _ = resignFirstResponder() }
         model.setSplit(false)
         return .compact
     }
