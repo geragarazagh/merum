@@ -336,8 +336,13 @@ iPhone `UIHostingController(RootView)` exactly as before, the iPad a `SplitContr
 - Drops (ios/app/Drop.swift, the iPad and, since 2026-12-13, the iPhone): the note's `pasteConfiguration` takes every type and `NoteDrops` (its paste
   delegate) turns each item into text by the paste's rules (a file in place or by URL: its path; text; a link: its
   address; rich text, PDF: plain text; a picture: Vision's text), one item per line, inserted through
-  `Editors.replace` as one «Paste». A drag inside the note goes the same way, on the iPhone too (UIKit's text drag is
-  on there on iOS 26-27; until 2026-12-13 the iPhone's went in past the History). DropTests.
+  `Editors.replace` as one «Paste». A drag inside one note (UIKit's text drag is on for both idioms on iOS 26-27) is
+  one undo step «Drag», as on the Mac: UIKit's «fast same-view operation» moved the text in one storage edit that skips
+  both the paste delegate and shouldChangeTextIn, so the History dropped the note's steps and ⌘Z after a move did
+  nothing (released iPhone and iPad alike until 2026-12-13); now the fast path is off (`useFastSameViewOperations`),
+  the deletion UIKit then makes, still unreported, is reported just before it (`Editors.willMoveOut`, checked when it
+  comes, else the note's steps go as for any unreported edit), and deletion and insertion are one explicit undo group.
+  DropTests; the move and its undo by a UI test on the SE and Max simulators (night harness, PhoneDrop).
 - Drags out of the list (`ListScreen.RowDrag`, iPad only): a row's item provider gives the note's text as UTF-8 plain
   text, read only when the drop asks (the Mac's list, sidebar.swift, does the same); `onMove` still reorders in the
   manual order.

@@ -9,11 +9,11 @@
 //
 // Why the paste delegate: a UITextView's drop is a paste of the dropped items through its UIPasteConfiguration and
 // UITextPasteDelegate; the delegate turns each item into text (transform) and inserts the whole (performPaste). A
-// drag of text inside the note (a move) goes the same way: UIKit takes the text out, this puts it in.
+// drag of text inside the note (a move) inserts the same way, after UIKit took the text out: one «Drag» step (below,
+// «a move inside one note»).
 //
 // Both idioms (Editors.view(for:)): the iPad since 2026-12-12, the iPhone since the owner's word 2026-12-13. UIKit's
-// text drag is on for the iPhone too (iOS 26-27), so a move inside a note is the same there; before this, it went in
-// through UITextView's own insertion, past the History (no «Paste» to undo).
+// text drag is on for the iPhone too (iOS 26-27).
 import UIKit
 import UniformTypeIdentifiers
 
