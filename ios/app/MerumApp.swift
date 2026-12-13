@@ -121,8 +121,11 @@ import UIKit
 
     override func validate(_ command: UICommand) {
         super.validate(command)
-        if command.action == #selector(openNoteAtIndex(_:)), let i = command.propertyList as? Int, i < model.library.notes.count {
-            command.title = model.library.notes[i].title
+        // The first nine notes' names beside ⌘1…⌘9; a key with no note under it is not shown (the Mac's Window menu).
+        if command.action == #selector(openNoteAtIndex(_:)), let i = command.propertyList as? Int {
+            let notes = model.library.notes
+            command.attributes = i < notes.count ? [] : .hidden
+            command.title = i < notes.count ? notes[i].title : "Note \(i + 1)"
         }
         switch command.action {
         case #selector(pinNote(_:)):

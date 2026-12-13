@@ -55,7 +55,31 @@ import XCTest
         wait(0.3)
         XCTAssertEqual(lib.notes.count, count - 1)
         XCTAssertFalse(lib.contains(a))
+        // Note List Search (⌃⌘F): typed into the list's search field, ⌘⌫ is the field's own; Delete Note must not
+        // take it and delete the open note.
+        let app = try XCTUnwrap(UIApplication.shared.delegate as? AppDelegate)
+        model.open(b.id); wait(0.3)
+        app.searchNotes(nil)
+        let w = try XCTUnwrap(split.view.window)
+        for _ in 0..<60 where !(w.firstResponder is UITextInput && !(w.firstResponder is NoteTextView)) { wait(0.05) }
+        XCTAssertTrue(w.firstResponder is UISearchTextField, "the keys are in the list's search field")
+        XCTAssertFalse(split.listFocused)
+        XCTAssertFalse(app.canPerformAction(action, withSender: cmd))
+        w.endEditing(true)
         lib.delete(lib.notes.filter { $0 === b })
+    }
+
+    /// Window › ⌘1…⌘9: the notes' names; a key with no note under it is hidden, as on the Mac.
+    func testNoteKeysHideWithoutANote() throws {
+        let app = try XCTUnwrap(UIApplication.shared.delegate as? AppDelegate)
+        let lib = Merum.shared.model.library
+        let keys = KeyMenu.groups().flatMap(\.1).filter { $0.action == #selector(AppDelegate.openNoteAtIndex(_:)) }
+        XCTAssertEqual(keys.count, 9)
+        for k in keys { app.validate(k) }
+        for (i, k) in keys.enumerated() {
+            XCTAssertEqual(k.attributes.contains(.hidden), i >= lib.notes.count, "⌘\(i + 1)")
+            if i < lib.notes.count { XCTAssertEqual(k.title, lib.notes[i].title) }
+        }
     }
 
     /// View › Sort By and File › Pin Note: the actions reach the model, and validate shows what holds (the checkmark,

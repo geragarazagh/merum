@@ -79,10 +79,13 @@ import UIKit
     }
 
     /// Whether the keyboard's focus (Tab, the arrows) is in the list column: then ⌘⌫ deletes the note, as on the Mac
-    /// with the list focused; in the text ⌘⌫ stays the text's own «delete to line start».
+    /// with the list focused; in the text ⌘⌫ stays the text's own «delete to line start». The list's search field is in
+    /// the column too, but typed into it ⌘⌫ is the field's own: Delete Note there deleted the open note (code review,
+    /// 2026-12-13; KeyTests.testCommandDeleteOnlyFromTheList).
     var listFocused: Bool {
         if isFirstResponder { return true }
-        guard !isCollapsed, let w = view.window, let item = UIFocusSystem.focusSystem(for: w)?.focusedItem as? UIView,
+        guard !isCollapsed, let w = view.window, !(w.firstResponder is UITextInput),
+              let item = UIFocusSystem.focusSystem(for: w)?.focusedItem as? UIView, !(item is UITextInput),
               let root = list.view else { return false }
         return item.isDescendant(of: root)
     }

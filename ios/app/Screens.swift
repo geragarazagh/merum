@@ -96,8 +96,7 @@ struct ListScreen: View {
         ForEach(Array(list.enumerated()), id: \.element.id) { i, row in
             let isOpen = openAt == i
             Button { model.open(row.id) } label: { label(row, open: isOpen) }
-            .listRowBackground(isOpen ? OpenMark() : nil)
-            .modifier(OpenMarkInsets(split: model.split))
+            .modifier(SplitRow(split: model.split, open: isOpen))
             .listRowSeparator(openAt.map { $0 == i || $0 == i + 1 } == true ? .hidden : .automatic, edges: .bottom)
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 // Notes' orange pin.
@@ -207,13 +206,17 @@ struct ListScreen: View {
         }
     }
 
-    /// The iPad's rows keep the mark's inset again inside it, so the text stands clear of the accent's edge and the
-    /// separators start under the text.
-    private struct OpenMarkInsets: ViewModifier {
+    /// The iPad's row: the mark's inset again inside it, so the text stands clear of the accent's edge and the
+    /// separators start under the text; and a clear background, as the glass must show through (iPadOS 26.0 draws plain
+    /// rows on a light background of their own, 27 does not: iPad 9 and A16 simulators, 2026-12-13).
+    private struct SplitRow: ViewModifier {
         let split: Bool
+        let open: Bool
         func body(content: Content) -> some View {
             if split {
-                content.listRowInsets(EdgeInsets(top: 6, leading: 2 * OpenMark.inset, bottom: 6, trailing: 2 * OpenMark.inset))
+                content
+                    .listRowInsets(EdgeInsets(top: 6, leading: 2 * OpenMark.inset, bottom: 6, trailing: 2 * OpenMark.inset))
+                    .listRowBackground(Group { if open { OpenMark() } else { Color.clear } })
             } else { content }
         }
     }
