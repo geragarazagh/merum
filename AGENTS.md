@@ -293,7 +293,8 @@ Keep both objects alive (the library holds them weakly).
 - `./build` (ad hoc, Command Line Tools enough; full Xcode for Assets.car and docs/icon*.png), `SIGN_ID="Developer ID
   Application: Herman Harazha (4PWXU4KC48)" ./build` with iCloud. `vendor/` (Sparkle, checked by hash) and Merum.app are
   build products (.gitignore). Trials: `Merum.app/Contents/MacOS/Merum --data DIR --trial SCRIPT` (commands in
-  trial.swift's head) writes SCRIPT.out and quits; a private clipboard, nothing of the person's touched. Menu steps in a
+  trial.swift's head) writes SCRIPT.out and quits (ad hoc builds only; FORCE_TRIALS adds them to a signed build, and is
+  refused with a Developer ID or Apple Distribution SIGN_ID); a private clipboard, nothing of the person's touched. Menu steps in a
   trial are not events and share one undo group; keys are posted events and behave as typed.
 
 ## The iPad (ios/app/Split.swift; branch `ipad`, 2026-12-12)

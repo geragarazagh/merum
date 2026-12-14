@@ -29,6 +29,12 @@ if [ -n "$store" ]; then
   [ "$SIGN_ID" = - ] || [ -f $name-MAS.provisionprofile ] || { echo "$name-MAS.provisionprofile missing (the Mac App Store profile)"; exit 1; }
   mkdir -p store; app=store/$name.app
 fi
+# FORCE_TRIALS (below, at the trials) with a release signature (Developer ID, Apple Distribution): refused before
+# anything is built, so a FORCE_TRIALS left in the environment never puts the test hooks into a release (security
+# pass 2026-12-14).
+if [ -n "${FORCE_TRIALS:-}" ] && [[ "${SIGN_ID:-}" == "Developer ID Application: "* || "${SIGN_ID:-}" == "Apple Distribution: "* ]]; then
+  echo "FORCE_TRIALS puts the test hooks (--data, --trial) into the app: not with a release signature ($SIGN_ID). Unset FORCE_TRIALS."; exit 1
+fi
 bundle_version=$version; [ -n "$store" ] && bundle_version=$store_build
 xc=${XCODE_CONTENTS:-/Applications/Xcode.app/Contents}
 has_xcode=0; [ -d "$xc/Developer" ] && [ -x "$xc/Applications/Icon Composer.app/Contents/Executables/ictool" ] && has_xcode=1
@@ -66,7 +72,8 @@ done
 fi
 
 # The core and the Mac app. Trials (mac/trial.swift: scripted checks with --data and --trial) only in an ad hoc build.
-# FORCE_TRIALS=1 adds them to a signed build too, for a check of iCloud by script; such a build is never released.
+# FORCE_TRIALS=1 adds them to a signed build too, for a check of iCloud by script; such a build is never released, so
+# a release signature refuses it (checked above, before anything is built).
 [ "${SIGN_ID:--}" = - ] || [ -n "${FORCE_TRIALS:-}" ] && trials=(-D TRIALS) || trials=()
 sources=(shared/*.swift mac/*.swift)
 sources=(${sources:#mac/icon.swift})
