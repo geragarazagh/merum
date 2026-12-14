@@ -12,7 +12,7 @@
 set -e
 cd "${0:A:h}"
 # The version changes per release, not per build (dev/apps.md, «Version numbers»).
-name=Merum version=0.6 min=13.0
+name=Merum version=0.7 min=13.0
 # The Mac App Store's build number: one more for every upload of the same version (the store refuses a number twice).
 store_build=1
 id=com.geragaraza.${(L)name} app=$name.app team=4PWXU4KC48
