@@ -547,8 +547,14 @@ func parseShortcut(_ s: String) -> Shortcut? {
     #else
     let data: String? = nil
     #endif
-    guard let cmd = rest.first, !(cmd.hasPrefix("-") && !cmd.hasPrefix("--")) else {
+    guard let cmd = rest.first else {
         if named { print(usage); exit(0) }
+        return false
+    }
+    // A single-dash word: the system's to the app (above); as merum-cli only -h and -V are known, anything else is
+    // refused like an unknown --flag (it printed the usage and exited 0).
+    if cmd.hasPrefix("-") && !cmd.hasPrefix("--") && !(named && ["-h", "-V"].contains(cmd)) {
+        if named { fail(usage) }
         return false
     }
     switch cmd {
@@ -698,8 +704,16 @@ private func argumentsValid(_ cmd: String, _ a: [String]) -> Bool {
     case "login": ok = a.count == 1 && onOff.contains(a[0])
     default: ok = a.isEmpty   // undo, redo, show, hide, toggle, update, start, stop
     }
-    // A flag nobody takes is refused (a note named «--x» is still reached by its number).
-    return ok && !a.contains(where: { $0.hasPrefix("--") && !["--json", "--all"].contains($0) })
+    // A flag is taken only by the commands that take it, in its place (list --json, status --json, search TEXT --json,
+    // cat --all); any other word starting with -- is refused (rename 1 --json renamed the note to «--json», delete
+    // --all started the app before failing). A note named «--x» is still reached by its number.
+    var words = a
+    switch cmd {
+    case "list", "status", "cat": if words.count == 1 && words[0] == (cmd == "cat" ? "--all" : "--json") { words = [] }
+    case "search": if words.count == 2 { words.removeLast() }
+    default: break
+    }
+    return ok && !words.contains(where: { $0.hasPrefix("--") })
 }
 
 /// Starts the app in the background (as Open at Login does) and waits until it answers.

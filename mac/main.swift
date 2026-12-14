@@ -10,8 +10,10 @@ import AppKit
 let args = CommandLine.arguments
 
 // Open at Login: launchd starts this copy with --login; it starts the app through `open -g … --background` and exits,
-// because launchd kills what it started when the agent is unregistered (dev/apps.md, «Open at Login»).
-if args.contains("--login") {
+// because launchd kills what it started when the agent is unregistered (dev/apps.md, «Open at Login»). Only as the one
+// argument, as the agent passes it: anywhere among others it turned any call into a start that exits 0
+// (`merum-cli write 1 --login` wrote nothing and said nothing; security pass 2026-12-14, F3).
+if args.dropFirst().filter({ !$0.hasPrefix("-psn_") }) == ["--login"] {
     if let me = Bundle.main.bundleIdentifier,
        !NSRunningApplication.runningApplications(withBundleIdentifier: me).contains(where: { $0 != .current }) {
         #if APPSTORE
