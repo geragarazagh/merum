@@ -307,15 +307,29 @@ iPhone `UIHostingController(RootView)` exactly as before, the iPad a `SplitContr
   it may collapse to, `pushEditor`/`watch` do nothing, Delete shows the neighbour (the list is there). The list
   has no selection outside Select Notes: plain rows on the sidebar's glass, the open note marked by the accent under
   white text (`ListScreen.OpenMark`, Notes' and Messages' selected row on iPadOS 27), a tap on a row opens it ready to
-  type, ⌘L's arrows show one with the keys staying in the list (`Model.browse`).
-- Top bar over the note: sidebar button, the note's name (rename from its menu), New Note, Undo (held: Redo), Share,
+  type, ⌘L's arrows show one with the keys staying in the list (`Model.browse`), Return then types in it (the draft
+  too: `Model.editCurrent`). A note chosen to work in (a row, Return, ⌘1…⌘9, New Note: `Model.noteChosen`) takes the
+  list away when it lies over the note (portrait), as Notes. A note that takes the open one's place by itself (the
+  open note deleted, undone, gone on another device; a note arriving over the untouched draft) opens at its end and
+  the counter and Share follow it (`Model.tookPlace`). Save… and Pin Note act only on a note in front
+  (`Model.noteInFront`: the two columns, or the stack's editor; off on the stack's list).
+- One editor, two hosts: `EditorHost.Slot` takes `Editors.container` only if its form is the one in front
+  (`inSplitColumn`, the NoteController's slot, against `Editors.split`), and `splitChanged` hands it to the slot of the
+  new form. As the window widened, RootView pushed its editor into the outgoing stack and could take the editor there,
+  leaving the note column blank (code review 2026-12-13, M4).
+- Top bar over the note: sidebar button, the note's name (rename from its menu), New Note, Undo (held: Redo; with
+  nothing left to undo a tap opens the menu with Redo, never a dead button), Share,
   «…» (Page Zoom A / % / A, Find in Note, Delete). No Back, no Done. The list column: title, «…» (Select Notes, Sort
   By), search at its top (`.navigationBarDrawer`, as the iPad's Notes and Mail: the column has no bottom bar there).
 - The counter line (`CounterLine`, Editor.swift): a fixed line at the note's bottom, not the keyboard's accessory
   (on the iPad that bar lies over the keyboard's shortcut bar and leaves with a floating keyboard); the text views get
-  no inputAccessoryView and the dock is off while split. It stands `keyboardOverlap` above the container's bottom, at
-  least the safe area: `Editors.splitKeyboard` takes the overlap from the keyboard's real frame (willChangeFrame, its
-  own duration and curve; a keyboard not reaching the screen's bottom, i.e. floating, or gone covers nothing). Not the
+  no inputAccessoryView and the dock holds the input without its bar (`EditorDock.accessory`), so with the keyboard
+  put away ⌘Z and shake still reach the History and ⌘⌫ is not the list's Delete Note (before 2026-12-14 nothing in
+  the note held the input, iPadOS then made the split first responder: the list's keys, ⌘⌫ deleting the note being
+  read). It stands `keyboardOverlap` above the container's bottom, at least the safe area: `Editors.splitOverlap` takes
+  the overlap from the keyboard's real frame (willChangeFrame, its own duration and curve; a keyboard not reaching the
+  screen's bottom, i.e. floating, or gone covers nothing), from the last frame heard in either form when the two
+  columns come back (a keyboard put away in the stack left the line at its old top: review M3). Not the
   keyboard layout guide: inside the split, under SwiftUI's host, the guide stayed at the safe area's bottom with the
   keyboard up (simulator, iOS 27.2). The room under the text (`splitInsets`, run after each container layout) is
   measured from where the line stands, plus the reserve (capped by the note's height, not the window's).
@@ -348,8 +362,9 @@ iPhone `UIHostingController(RootView)` exactly as before, the iPad a `SplitContr
   the deletion UIKit then makes, still unreported, is reported just before it (`Editors.willMoveOut`, checked when it
   comes, else the note's steps go as for any unreported edit), and deletion and insertion are one explicit undo group.
   DropTests; the move and its undo by a UI test on the SE and Max simulators (night harness, PhoneDrop).
-- Drags out of the list (`ListScreen.RowDrag`, iPad only): a row's item provider gives the note's text as UTF-8 plain
-  text, read only when the drop asks (the Mac's list, sidebar.swift, does the same); `onMove` still reorders in the
+- Drags out of the list (`ListScreen.RowDrag`, iPad only): a row's item provider (`ListScreen.dragProvider`) gives
+  the note's text as UTF-8 plain text, copied on the main thread and encoded off it (10 M characters: a 30 ms stall
+  before, DropTests), read only when the drop asks (the Mac's list, sidebar.swift, does the same); `onMove` still reorders in the
   manual order.
 - After a turn with the caret in view, `caretPending` keeps it in view until the person scrolls, moves the caret or
   opens Find (`letFindScroll`), and a change of `contentSize` re-places it: the note column passes through other widths

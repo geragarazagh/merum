@@ -1,6 +1,7 @@
 // The drops into a note, iPad and iPhone (Drop.swift): each kind of dragged item becomes the text the paste rules give, and the drop lands as
 // one «Paste» step through the core. A drag from another app cannot be made in a unit test, so the paste delegate is
 // driven as UIKit drives it: a transform per item (with a stand-in UITextPasteItem), the combine, then performPaste.
+import QuartzCore
 import UIKit
 import UniformTypeIdentifiers
 import XCTest
@@ -354,5 +355,25 @@ import XCTest
             _ = done
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path), "SaveDone deinit must remove temp directory")
+    }
+
+    /// M2: a row of the iPad's list dragged out is its note's text, made off the main thread: a 10 M-character note's
+    /// UTF-8 must not stop the screen while the drop reads it (the main thread's longest stall measured here).
+    func testRowDragEncodesOffTheMainThread() throws {
+        let lib = Library()
+        let n = Note(title: "Big", position: 1, storage: NSTextStorage(string: String(repeating: "Война и мир. War and Peace. ", count: 360_000)))
+        lib.restore([n])
+        let p = ListScreen.dragProvider(id: n.id, title: n.title, library: lib)
+        var got: Data?
+        let t0 = CACurrentMediaTime()
+        _ = p.loadDataRepresentation(for: .utf8PlainText) { d, _ in DispatchQueue.main.async { got = d } }
+        var last = CACurrentMediaTime(), worst = 0.0
+        while got == nil, CACurrentMediaTime() - t0 < 10 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+            let now = CACurrentMediaTime(); worst = max(worst, now - last); last = now
+        }
+        print("MERUMROWDRAG stall \((worst * 1000).rounded()) ms, total \(((CACurrentMediaTime() - t0) * 1000).rounded()) ms, \(n.length) units")
+        XCTAssertEqual(got.flatMap { String(data: $0, encoding: .utf8) }, n.storage.string)
+        XCTAssertLessThan(worst, 0.015, "the main thread kept going while the text was encoded")
     }
 }

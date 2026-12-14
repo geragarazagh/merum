@@ -167,11 +167,15 @@ final class TopShield: UIView {
 }
 
 /// Holds the input (and so the counter bar, its accessory) while no text does in the editor; its undo is the window's,
-/// the one History, so shake and ⌘Z work here as on the list.
+/// the one History, so shake and ⌘Z work here as on the list. On the iPad's two columns too, without the bar (the
+/// counter line stands in the note there): with the keyboard put away nothing held the input, and ⌘Z and shake found no
+/// undo manager (code review 2026-12-13, M8).
 final class EditorDock: UIView {
     let bar: KeyboardBar
     /// Off while the editor is not the screen in front (the list, a push or pop in progress).
     var enabled = false
+    /// The bar rides on it (the iPhone's stack); not on the two columns.
+    var accessory = true
 
     init(bar: KeyboardBar) {
         self.bar = bar
@@ -183,11 +187,13 @@ final class EditorDock: UIView {
 
     override var canBecomeFirstResponder: Bool { enabled && window != nil }
     override func becomeFirstResponder() -> Bool {
-        bar.under = window?.safeAreaInsets.bottom ?? 0
-        bar.fit(to: window)
+        if accessory {
+            bar.under = window?.safeAreaInsets.bottom ?? 0
+            bar.fit(to: window)
+        }
         return super.becomeFirstResponder()
     }
-    override var inputAccessoryView: UIView? { bar }
+    override var inputAccessoryView: UIView? { accessory ? bar : nil }
     override var undoManager: UndoManager? { window?.undoManager }
 }
 
@@ -245,6 +251,7 @@ final class EditorDock: UIView {
         // its room and place meanwhile. Reported as the keyboard hiding (end at the screen's bottom) and then showing in
         // two steps (357, then 384 points), the room went to the bar's alone, the text scrolled 293 points along with
         // the swipe and stayed there after the swipe was let go (measured on the simulator 2026-11-27).
+        keyboardEnd = (end, withBar: !split)
         if split { splitKeyboard(frame: end, duration: duration, curve: curve); return }
         if heldForSwipe { return }
         if let tc = editorTransition, tc.isInteractive {
@@ -332,11 +339,13 @@ final class EditorDock: UIView {
 
     func splitChanged(_ on: Bool) {
         split = on
+        // The line's place over the keyboard comes from the keyboard's last frame, whichever form heard it: a keyboard
+        // put away while the stack was in front left the line, and the cover under it, at the keyboard's old top once
+        // the two columns came back (code review 2026-12-13, M3).
+        container.keyboardOverlap = on ? splitOverlap(keyboardWithoutBar) : 0
         container.setLine(on ? line : nil)
-        if on {
-            container.dock.enabled = false
-            if container.dock.isFirstResponder { _ = container.dock.resignFirstResponder() }
-        }
+        container.dock.accessory = !on
+        if container.dock.isFirstResponder { container.dock.reloadInputViews() }
         for v in views.values {
             v.inputAccessoryView = on ? nil : bar
             v.setNeedsLayout()
@@ -347,19 +356,45 @@ final class EditorDock: UIView {
         } else {
             // The stack's bar: its first place until the keyboard's own notification says where it stands.
             setInsets(KeyboardBar.height)
-            if container.shown?.isFirstResponder == false { dockIfIdle() }
+        }
+        if container.shown?.isFirstResponder == false { dockIfIdle() }
+        // The slot of the form now in front takes the editor, should it have joined the window before the change
+        // (EditorHost.Slot.adopt refuses the other form's).
+        DispatchQueue.main.async { [weak self] in
+            self?.slots.allObjects.first { $0.window != nil && $0.inSplitColumn == on }?.adopt()
         }
     }
+    /// The editor's hosts (EditorHost.Slot) that have been on screen, the note column's and the stack's.
+    let slots = NSHashTable<EditorHost.Slot>.weakObjects()
+    /// The keyboard's last end frame, in the screen's coordinates (nil before one is heard), and whether the stack's bar
+    /// rode on it then (heard with the stack in front).
+    private var keyboardEnd: (frame: CGRect, withBar: Bool)?
+    /// The last keyboard without the stack's bar, which the two columns do not show: the bar alone is no keyboard (as
+    /// in `keyboard(frame:)`), and over a keyboard its height comes off the top.
+    private var keyboardWithoutBar: CGRect? {
+        guard let (e, withBar) = keyboardEnd else { return nil }
+        guard withBar else { return e }
+        let h = max(bar.frame.height, KeyboardBar.height)
+        if e.height <= h + 1 { return CGRect(x: e.minX, y: e.maxY, width: e.width, height: 0) }
+        return CGRect(x: e.minX, y: e.minY + h, width: e.width, height: e.height - h)
+    }
 
-    /// The keyboard moved, on the iPad's two columns: the line goes to its top inside the keyboard's own animation. A
-    /// keyboard that does not reach the screen's bottom edge (floating) or is gone covers nothing; the note's frame and
-    /// the keyboard's are compared on the screen, so a Stage Manager window that ends above the keyboard is not moved.
-    private func splitKeyboard(frame end: CGRect, duration: Double, curve: UInt) {
-        guard let w = container.window, let screen = w.windowScene?.screen else { return }
+    /// How far a keyboard of this frame reaches over the note's bottom on the two columns: a keyboard that does not
+    /// reach the screen's bottom edge (floating) or is gone covers nothing; the note's frame and the keyboard's are
+    /// compared on the screen, so a Stage Manager window that ends above the keyboard is not moved.
+    private func splitOverlap(_ end: CGRect?) -> CGFloat {
+        guard let end, let w = container.window, let screen = w.windowScene?.screen else { return 0 }
         let kb = w.convert(end, from: screen.coordinateSpace)   // the end frame is in the screen's coordinates
         let docked = end.height > 0 && end.maxY >= screen.bounds.height - 1
         let mine = container.convert(container.bounds, to: w)
-        let overlap = docked ? max(0, mine.maxY - kb.minY) : 0
+        return docked ? max(0, mine.maxY - kb.minY) : 0
+    }
+
+    /// The keyboard moved, on the iPad's two columns: the line goes to its top inside the keyboard's own animation
+    /// (splitOverlap).
+    private func splitKeyboard(frame end: CGRect, duration: Double, curve: UInt) {
+        guard container.window != nil else { return }
+        let overlap = splitOverlap(end)
         guard abs(overlap - container.keyboardOverlap) > 0.5 else { return }
         UIView.animate(withDuration: duration, delay: 0, options: [UIView.AnimationOptions(rawValue: curve << 16), .beginFromCurrentState]) {
             self.container.keyboardOverlap = overlap
@@ -516,7 +551,7 @@ final class EditorDock: UIView {
         // While the input passes from the note left to this one, the dock stays out of it.
         otherInput = true
         let old = container.show(tv)
-        container.dock.enabled = !split
+        container.dock.enabled = true
         if focusNext {
             focusNext = false
             focusTarget = tv

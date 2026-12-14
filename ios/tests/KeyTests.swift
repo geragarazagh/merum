@@ -114,4 +114,21 @@ import XCTest
         app.pinNote(pin); wait(0.2)
         XCTAssertFalse(n.pinned)
     }
+
+    /// Save… and Pin Note act on the note in front: on the stack's list (a compact iPad window; the iPhone's keyboard)
+    /// there is none, and they are off rather than saving or pinning a note out of sight (code review 2026-12-13, L2).
+    func testNoteCommandsNeedTheNoteInFront() throws {
+        let model = Merum.shared.model, lib = model.library
+        guard !model.split else { throw XCTSkip("the stack only") }
+        let app = try XCTUnwrap(UIApplication.shared.delegate as? AppDelegate)
+        let n = lib.newNote(); n.storage.mutableString.setString("in front")
+        defer { lib.delete(lib.notes.filter { $0 === n }) }
+        model.open(n.id); wait(1.5)
+        XCTAssertTrue(app.canPerformAction(#selector(AppDelegate.saveNote(_:)), withSender: nil))
+        XCTAssertTrue(app.canPerformAction(#selector(AppDelegate.pinNote(_:)), withSender: nil))
+        model.path = []; wait(1.5)
+        XCTAssertFalse(app.canPerformAction(#selector(AppDelegate.saveNote(_:)), withSender: nil), "Save… on the list")
+        XCTAssertFalse(app.canPerformAction(#selector(AppDelegate.pinNote(_:)), withSender: nil), "Pin Note on the list")
+        model.open(n.id); wait(1.5)
+    }
 }

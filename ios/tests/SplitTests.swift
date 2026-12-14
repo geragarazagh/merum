@@ -50,4 +50,79 @@ import XCTest
             else { XCTAssertNil(host.line) }
         }
     }
+
+    /// A standalone model whose editor fills the window, in the form asked (as testOpenAndSwitch).
+    private func standalone(_ notes: [Note], split: Bool) throws -> (Model, EditorContainer) {
+        let lib = Library()
+        lib.restore(notes)
+        let model = Model(library: lib)
+        // No keyboard and no dock: the test plays the keyboard's frames itself (this model's dock, taking the input, put
+        // a real bar on screen whose frames reached the observers between the steps; below).
+        model.editors.focusNext = false
+        model.setSplit(split)
+        let w = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first)
+        let host = model.editors.container
+        host.frame = w.bounds
+        w.addSubview(host)
+        model.editors.showCurrent()
+        // After showCurrent, which turns the dock on and may hand it the input.
+        let dock = host.dock
+        if dock.isFirstResponder { _ = dock.resignFirstResponder() }
+        dock.enabled = false
+        flush(host)
+        return (model, host)
+    }
+
+    /// Two columns, the keyboard up; the window narrowed to the stack, the keyboard put away there; widened again: the
+    /// counter line stands at the bottom, not where the keyboard's top was (code review 2026-12-13, M3). And widened
+    /// with the keyboard still up, the line is on the keyboard.
+    func testCounterLineAfterTheStackAndBack() throws {
+        let n = Note(title: "A", position: 1, storage: NSTextStorage(string: "Milk, bread."))
+        let (model, host) = try standalone([n], split: true)
+        defer { _ = host.shown?.resignFirstResponder(); host.removeFromSuperview() }
+        let w = try XCTUnwrap(host.window), screen = try XCTUnwrap(w.windowScene?.screen.bounds)
+        let up = CGRect(x: 0, y: screen.height - 350, width: screen.width, height: 350)
+        let down = CGRect(x: 0, y: screen.height, width: screen.width, height: 0)
+        let ed: Editors = model.editors
+        ed.keyboard(frame: up, duration: 0, curve: 7); flush(host)
+        XCTAssertEqual(host.keyboardOverlap, 350, accuracy: 1, "on the keyboard")
+        model.setSplit(false); flush(host)
+        ed.keyboard(frame: down, duration: 0, curve: 7); flush(host)
+        model.setSplit(true); flush(host)
+        XCTAssertEqual(host.keyboardOverlap, 0, accuracy: 0.5, "no keyboard: nothing to stand on")
+        let line = try XCTUnwrap(host.line)
+        XCTAssertEqual(line.frame.maxY, host.bounds.maxY - host.safeAreaInsets.bottom, accuracy: 1, "the line at the bottom")
+        model.setSplit(false); flush(host)
+        // In the stack the bar rides on the keyboard, its frame part of the keyboard's.
+        let bar = max(ed.bar.frame.height, KeyboardBar.height)
+        ed.keyboard(frame: up.insetBy(dx: 0, dy: -bar / 2).offsetBy(dx: 0, dy: -bar / 2), duration: 0, curve: 7); flush(host)
+        model.setSplit(true); flush(host)
+        XCTAssertEqual(host.keyboardOverlap, 350, accuracy: 1, "widened with the keyboard up: the line on it")
+        // The stack's bar alone (the keyboard down there) is no keyboard on the two columns.
+        model.setSplit(false); flush(host)
+        ed.keyboard(frame: CGRect(x: 0, y: screen.height - bar, width: screen.width, height: bar), duration: 0, curve: 7); flush(host)
+        model.setSplit(true); flush(host)
+        XCTAssertEqual(host.keyboardOverlap, 0, accuracy: 0.5, "the bar alone: nothing to stand on")
+    }
+
+    /// The open note deleted (from the list, by an undo, on another device): its neighbour or a fresh draft takes its
+    /// place, and the counter and Share follow it instead of keeping the gone note's figures (review M8).
+    func testCounterFollowsTheNoteThatTakesTheDeletedOnesPlace() throws {
+        let big = Note(title: "Big", position: 1, storage: NSTextStorage(string: String(repeating: "word ", count: 2000)))
+        let small = Note(title: "Small", position: 2, storage: NSTextStorage(string: "hi"))
+        let (model, host) = try standalone([big, small], split: true)
+        defer { _ = host.shown?.resignFirstResponder(); host.removeFromSuperview() }
+        model.show(big); model.editors.showCurrent()
+        XCTAssertEqual(model.facts?.characters, big.length)
+        model.deleteOpen()
+        XCTAssertTrue(model.current === small)
+        let end = Date().addingTimeInterval(2)
+        while Date() < end, model.facts?.characters != small.length { frame() }
+        XCTAssertEqual(model.facts?.characters, small.length, "the neighbour's count")
+        model.deleteOpen()
+        XCTAssertNotNil(model.draft)
+        let end2 = Date().addingTimeInterval(2)
+        while Date() < end2, model.facts?.characters != 0 { frame() }
+        XCTAssertEqual(model.facts?.characters, 0, "the draft's count: Share off")
+    }
 }

@@ -30,6 +30,11 @@ import UIKit
         // The list's width is UIKit's standard for the size. iPadOS 26-27 gives no way to drag a split's divider (a drag
         // on it moved nothing, measured on the simulator 2026-12-12), so there is no width to restore by a double tap.
         presentsWithGesture = true
+        // A note chosen in the list lying over the note (portrait) takes the list away, as in Notes.
+        model.noteChosen = { [weak self] in
+            guard let self, self.displayMode == .oneOverSecondary else { return }
+            self.hide(.primary)
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -106,7 +111,7 @@ import UIKit
     @objc private func previousNote() { step(-1) }
     @objc private func nextNote() { step(1) }
     /// Return: into the note's text, ready to type.
-    @objc private func editNote() { if let n = model.current { model.open(n.id) } }
+    @objc private func editNote() { model.editCurrent() }
     private func step(_ by: Int) {
         let rows = model.shownRows
         guard !rows.isEmpty else { return }

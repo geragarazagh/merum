@@ -213,8 +213,9 @@ struct Row: Identifiable, Hashable {
 
     // MARK: the editor
 
-    /// Shows a note in the editor; the note left behind goes if it is empty (Library.leave).
-    func show(_ note: Note) {
+    /// Shows a note in the editor; the note left behind goes if it is empty (Library.leave). `focus`: ready to type
+    /// (false for the iPad list's arrows, which keep the keys in the list).
+    func show(_ note: Note, focus: Bool = true) {
         if let o = open, o !== note {
             // An undo or redo that brings another note forward must not drop the note left behind mid-step: dropping
             // it removes its undo steps while the manager is undoing (the stress pass hung in History's undo loop).
@@ -225,7 +226,7 @@ struct Row: Identifiable, Hashable {
                 library.leave(o)
             }
         }
-        editors.focusNext = true
+        editors.focusNext = focus
         open = note
         editors.openAtEnd(note)
         draft = nil
@@ -234,7 +235,26 @@ struct Row: Identifiable, Hashable {
         // A note of ordinary size is counted at once, so its line shows with the note, never blank first.
         facts = note.length < 50_000 ? Facts(note.storage.string) : nil
         count(after: 0)
+        // The note column is on screen already: no push brings its host an update when the note stays the same (Return
+        // on the note the list was left from did nothing: code review 2026-12-13, M8).
+        if split { editors.showCurrent() }
     }
+
+    /// The iPad list's Return (⌘L, then Return): the note beside, the draft too, takes the keys, ready to type.
+    func editCurrent() {
+        guard current != nil else { return }
+        editors.focusNext = true
+        editors.showCurrent()
+        noteChosen?()
+    }
+
+    /// A note was chosen to work in (a row, Return, ⌘1…⌘9, New Note): the iPad's list goes if it lies over the note,
+    /// as in Notes (SplitController sets it); the keyboard rose behind it (review M8).
+    @ObservationIgnored var noteChosen: (() -> Void)?
+
+    /// A note is in front to act on (Save…, Pin Note): the two columns, or the stack showing the editor; on the stack's
+    /// list there is none (code review 2026-12-13, L2).
+    var noteInFront: Bool { split || !path.isEmpty }
 
     // MARK: the editor's push
 
@@ -334,6 +354,7 @@ struct Row: Identifiable, Hashable {
         selecting = false
         let n = library.newNote()
         show(n)
+        noteChosen?()
     }
 
     /// The draft becomes a note with its first edit (or a rename). Not an undo step: undoing the edit leaves an
@@ -372,14 +393,14 @@ struct Row: Identifiable, Hashable {
     func open(_ id: UUID) {
         guard let n = library.note(id: id) else { return }
         show(n)
+        noteChosen?()
     }
 
     /// The iPad's list moved its selection with the keyboard's arrows: the note is shown and the focus stays in the
     /// list, as in Notes (a tap opens it ready to type, as everywhere).
     func browse(_ id: UUID) {
         guard let n = library.note(id: id), n !== open else { return }
-        show(n)
-        editors.focusNext = false
+        show(n, focus: false)
     }
 
     func notes(_ ids: Set<UUID>) -> [Note] { library.notes.filter { ids.contains($0.id) } }
@@ -466,6 +487,7 @@ struct Row: Identifiable, Hashable {
         case .text, nil:
             break
         case .list:
+            let before = current
             refreshRows()
             selection = selection.intersection(rows.map(\.id))
             if found != nil { search() }
@@ -480,8 +502,18 @@ struct Row: Identifiable, Hashable {
                 open = first
                 library.lastOpen = first.id
             }
+            if let c = current, c !== before { tookPlace(c) }
             titleVersion += 1
             editors.dropViews(keeping: Set(library.notes.map(\.id)))
         }
+    }
+
+    /// A note took the editor's place by itself (the open one went: deleted, undone, gone on another device; a note
+    /// came over the untouched draft): it opens as a note opens, at its end, and the counter and Share follow it, which
+    /// kept the gone note's figures until the next edit (code review 2026-12-13, M8).
+    private func tookPlace(_ n: Note) {
+        if !path.isEmpty { editors.openAtEnd(n) }
+        facts = n.length < 50_000 ? Facts(n.storage.string) : nil
+        count(after: 0)
     }
 }

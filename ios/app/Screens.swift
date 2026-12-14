@@ -134,17 +134,24 @@ struct ListScreen: View {
         let title: String
         let library: Library
         func body(content: Content) -> some View {
-            if split { content.itemProvider { provider } } else { content }
+            if split { content.itemProvider { [id, title, library] in ListScreen.dragProvider(id: id, title: title, library: library) } } else { content }
         }
-        private var provider: NSItemProvider {
-            let p = NSItemProvider()
-            p.suggestedName = title
-            p.registerDataRepresentation(for: .utf8PlainText, visibility: .all) { [library, id] done in
-                Task { @MainActor in done(library.note(id: id)?.storage.string.data(using: .utf8) ?? Data(), nil) }
-                return nil
+    }
+    /// RowDrag's item: the note's text as UTF-8, made when the drop asks for it (a function of its own for DropTests).
+    static func dragProvider(id: UUID, title: String, library: Library) -> NSItemProvider {
+        let p = NSItemProvider()
+        p.suggestedName = title
+        p.registerDataRepresentation(for: .utf8PlainText, visibility: .all) { [library, id] done in
+            // The text copied on the main thread (~1 ms for 10 M characters), its UTF-8 made off it: made on the main
+            // thread it stopped the screen while a big note was dropped (code review 2026-12-13, M2).
+            Task { @MainActor in
+                let snap = library.note(id: id)?.textSnapshot
+                let data = await Task.detached(priority: .userInitiated) { snap.map(Store.utf8) ?? Data() }.value
+                done(data, nil)
             }
-            return p
+            return nil
         }
+        return p
     }
 
     /// The search field comes with the bottom bar, never before it. Without the bar's search item iOS puts the field
@@ -373,15 +380,13 @@ struct EditorScreen: View {
                 // did not fit, and iOS folded the checkmark into an overflow menu that showed the word «Done».
                 if model.canUndo || model.canRedo {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Button { model.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
-                                .disabled(!model.canRedo)
-                        } label: {
-                            Label("Undo", systemImage: "arrow.uturn.backward")
-                        } primaryAction: {
-                            model.undo()
+                        // With nothing left to undo a tap opens the menu, so Redo stays in reach: the whole Menu
+                        // disabled took its Redo with it, for touch and VoiceOver alike (code review 2026-12-13, M5).
+                        if model.canUndo {
+                            Menu { redoButton } label: { undoLabel } primaryAction: { model.undo() }
+                        } else {
+                            Menu { redoButton } label: { undoLabel }
                         }
-                        .disabled(!model.canUndo)
                     }
                     ToolbarSpacer(.fixed, placement: .topBarTrailing)
                 }
@@ -421,6 +426,13 @@ struct EditorScreen: View {
     }
 }
 
+extension EditorScreen {
+    private var redoButton: some View {
+        Button { model.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }.disabled(!model.canRedo)
+    }
+    private var undoLabel: some View { Label("Undo", systemImage: "arrow.uturn.backward") }
+}
+
 /// Notes' dates in a row: the time today, «Yesterday», the weekday within a week, else the short date.
 enum NoteDate {
     static func text(_ d: Date, now: Date = Date()) -> String {
@@ -445,10 +457,16 @@ struct EditorHost: UIViewRepresentable {
         weak var editors: Editors?
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window != nil { adopt() }
+            if window != nil { editors?.slots.add(self); adopt() }
         }
+        /// The note column's slot (NoteController), not the stack's (RootView).
+        var inSplitColumn: Bool { sequence(first: self as UIResponder, next: \.next).contains { $0 is NoteController } }
+        /// Only the slot of the form in front takes the editor. As the window widens, RootView pushes its editor into the
+        /// stack on its way out of the window; taking the editor there left the note column blank (code review
+        /// 2026-12-13, M4). Editors.splitChanged hands it to the right slot.
         func adopt() {
-            guard let c = editors?.container else { return }
+            guard let ed = editors, ed.split == inSplitColumn else { return }
+            let c = ed.container
             if c.superview !== self {
                 c.frame = bounds
                 c.autoresizingMask = [.flexibleWidth, .flexibleHeight]

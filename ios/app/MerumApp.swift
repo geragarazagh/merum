@@ -103,7 +103,7 @@ import UIKit
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         switch action {
         case #selector(deleteNote(_:)): return split?.listFocused == true && model.open != nil
-        case #selector(saveNote(_:)): return model.open != nil
+        case #selector(saveNote(_:)): return model.open != nil && model.noteInFront
         case #selector(zoomIn(_:)): return model.textSize < Library.textSizes.last!
         case #selector(zoomOut(_:)): return model.textSize > Library.textSizes.first!
         case #selector(openNoteAtIndex(_:)):
@@ -111,7 +111,7 @@ import UIKit
             return i < model.library.notes.count
         case #selector(find(_:)): return model.split
         case #selector(notesList(_:)), #selector(searchNotes(_:)): return model.split
-        case #selector(pinNote(_:)): return model.open != nil
+        case #selector(pinNote(_:)): return model.open != nil && model.noteInFront
         case #selector(sortOrder(_:)):
             guard let p = (sender as? UICommand)?.propertyList as? [String], p.count == 2 else { return false }
             return Self.orderFits(p[0], model.sort)
