@@ -317,7 +317,8 @@ iPhone `UIHostingController(RootView)` exactly as before, the iPad a `SplitContr
   (`inSplitColumn`, the NoteController's slot, against `Editors.split`), and `splitChanged` hands it to the slot of the
   new form. As the window widened, RootView pushed its editor into the outgoing stack and could take the editor there,
   leaving the note column blank (code review 2026-12-13, M4).
-- Top bar over the note: sidebar button, the note's name (rename from its menu), New Note, Undo (held: Redo; with
+- Top bar over the note: sidebar button, New Note right after it (where Notes on iPadOS 26-27 puts compose, beside its
+  column button; his word 2026-12-14, it stood on the right before), the note's name (rename from its menu), Undo (held: Redo; with
   nothing left to undo a tap opens the menu with Redo, never a dead button), Share,
   «…» (Page Zoom A / % / A, Find in Note, Delete). No Back, no Done. The list column: title, «…» (Select Notes, Sort
   By), search at its top (`.navigationBarDrawer`, as the iPad's Notes and Mail: the column has no bottom bar there).

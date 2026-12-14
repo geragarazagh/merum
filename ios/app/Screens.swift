@@ -367,13 +367,14 @@ struct EditorScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarRole(.editor)
             .toolbar {
-                // The iPad's two columns: New Note over the note (Notes' place for it on the iPad), first of the
-                // buttons; no Done (the keyboard's own key puts it away) and no Back (the sidebar button).
+                // The iPad's two columns: New Note at the leading edge right after the system's sidebar button, where
+                // Notes on iPadOS 26-27 has it next to its column button (his word 2026-12-14); no Done (the keyboard's
+                // own key puts it away) and no Back (the sidebar button). The stack (a compact window) keeps the
+                // iPhone's New Note over the keyboard, as Notes falls back to its iPhone layout there.
                 if model.split {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .topBarLeading) {
                         Button { model.compose() } label: { Label("New Note", systemImage: "square.and.pencil") }
                     }
-                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
                 }
                 // As Notes on iOS 27: Undo (held: Redo) once there is something to undo, Share and More together,
                 // the checkmark while typing. While typing the name steps aside (Notes shows none): beside it the four
