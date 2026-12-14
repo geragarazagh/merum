@@ -117,11 +117,16 @@ enum Outcome {
 
     /// A number is a place in the list; then an id; otherwise the exact name, then the name in any case.
     static func find(_ lib: Library, _ sel: String) -> Note? {
-        if !sel.isEmpty, sel.allSatisfy(\.isASCII), sel.allSatisfy(\.isNumber), let i = Int(sel), i >= 1, i <= lib.notes.count {
-            return lib.notes[i - 1]
+        find(lib.notes.map { (title: $0.title, id: $0.id) }, sel).map { lib.notes[$0] }
+    }
+
+    /// The same over the list as `list --json` gives it (save, in the CLI's own process): the index in `notes`.
+    nonisolated static func find(_ notes: [(title: String, id: UUID)], _ sel: String) -> Int? {
+        if !sel.isEmpty, sel.allSatisfy(\.isASCII), sel.allSatisfy(\.isNumber), let i = Int(sel), i >= 1, i <= notes.count {
+            return i - 1
         }
-        if let id = UUID(uuidString: sel), let n = lib.note(id: id) { return n }
-        return lib.notes.first { $0.title == sel } ?? lib.notes.first { $0.title.caseInsensitiveCompare(sel) == .orderedSame }
+        if let id = UUID(uuidString: sel), let i = notes.firstIndex(where: { $0.id == id }) { return i }
+        return notes.firstIndex { $0.title == sel } ?? notes.firstIndex { $0.title.caseInsensitiveCompare(sel) == .orderedSame }
     }
 
     static func notes(_ lib: Library, _ sels: [String]) -> Result<[Note], CLIError> {
@@ -417,14 +422,8 @@ func parseShortcut(_ s: String) -> Shortcut? {
             if cmd == "undo" { m.undo() } else { m.redo() }
             lib.flush()
             return .line(name)
-        case "save":
-            guard let n = note(a[0]) else { return .error("No note \(a[0]).") }
-            let dir: URL
-            if a.count > 1 { dir = URL(fileURLWithPath: (a[1] as NSString).expandingTildeInPath, isDirectory: true) } else {
-                guard let f = Saver.folder else { return .error("Save To is Ask Each Time: name a folder (\(cliName) save NOTE FOLDER).") }
-                dir = f
-            }
-            do { return .line(try Saver.write(n, into: dir).path) } catch { return .error("The note could not be saved. \(error.localizedDescription)") }
+        // No «save» here: the CLI writes that file itself (saveFile). The port answers any process of this user, and a
+        // save made by the app would put a file wherever it is told with the app's own folder permissions (F1).
         case "open":
             guard let n = note(a[0]) else { return .error("No note \(a[0]).") }
             app.show()
@@ -586,6 +585,16 @@ func parseShortcut(_ s: String) -> Shortcut? {
         case .error(let s): fail(s)
         }
     }
+    // save: written by this process (saveFile), never by the app.
+    if cmd == "save" { saveFile(tail, offline) }
+    // A folder for Save To is resolved here, against this process's current folder (the app's is /), and checked
+    // before the app is started for it; the app checks it again.
+    if cmd == "save-to", let v = tail.first, v != "ask" {
+        let url = URL(fileURLWithPath: (v as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+        var dir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &dir), dir.boolValue else { fail("No folder \(v).") }
+        rest = [cmd, url.path]
+    }
     let changes = writeCommands.contains(cmd) || (settingCommands.contains(cmd) && !tail.isEmpty)
 
     // Reads: from the app when it runs, else from the store.
@@ -631,6 +640,42 @@ func parseShortcut(_ s: String) -> Shortcut? {
         while CommandServer.answering && Date() < until { usleep(50_000) }
     }
     emit(out)
+}
+
+/// merum-cli save NOTE [FOLDER]: the note's text as cat reads it (from the running app, unsaved typing included, else
+/// from the store), written by this process into FOLDER or Save To as «name.txt», never over a file (Saver.create).
+/// Why here and not in the app: the app's port answers any process of this user, and a save made by the app would put
+/// a file wherever it is told with the app's own folder permissions (security pass 2026-12-14, F1). Written from here,
+/// the file goes where this process itself may write, as with cp.
+@MainActor private func saveFile(_ a: [String], _ offline: () -> Library) -> Never {
+    let dir: URL
+    if a.count > 1 {
+        dir = URL(fileURLWithPath: (a[1] as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+    } else {
+        guard let f = Setting.string("saveFolder") else { fail("Save To is Ask Each Time: name a folder (\(cliName) save NOTE FOLDER).") }
+        dir = URL(fileURLWithPath: f, isDirectory: true)
+    }
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { fail("No folder \(dir.path).") }
+    func reply(_ r: Data) -> Data {
+        if r.first != 0 { fail(String(decoding: r.dropFirst(), as: UTF8.self)) }
+        return Data(r.dropFirst())
+    }
+    let title: String, text: Data
+    if let r = CommandServer.send(["list", "--json"]) {
+        // The running app: the note found as the app finds it, its text by id (as cat gives it).
+        let items = (try? JSONSerialization.jsonObject(with: reply(r))) as? [[String: Any]] ?? []
+        let notes = items.compactMap { i in (i["name"] as? String).flatMap { n in (i["id"] as? String).flatMap(UUID.init).map { (title: n, id: $0) } } }
+        guard let i = Commands.find(notes, a[0]) else { fail("No note \(a[0]).") }
+        guard let t = CommandServer.send(["cat", notes[i].id.uuidString]) else { fail("Merum did not answer.") }
+        title = notes[i].title; text = reply(t)
+    } else {
+        let lib = offline()
+        guard let n = Commands.find(lib, a[0]) else { fail("No note \(a[0]).") }
+        title = n.title; text = Store.utf8(n.textSnapshot)
+    }
+    do { emit(Data((try Saver.create(text, named: title, in: dir).path + "\n").utf8)) }
+    catch { fail("The note could not be saved. \(error.localizedDescription)") }
 }
 
 /// Each command's arguments, checked before anything starts, so a wrong call never launches the app.

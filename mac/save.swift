@@ -1,5 +1,6 @@
 // ⌘S: the open note as «<name>.txt», UTF-8. Settings > Save To decides where: Ask Each Time (a save panel on the
-// window) or one folder chosen once, where a name already taken gets « 2», « 3» as Finder names a copy.
+// window) or one folder chosen once, where a name already taken gets « 2», « 3» as Finder names a copy. merum-cli save
+// writes its file from the CLI's own process through `create` (cli.swift, saveFile), never through the app.
 import AppKit
 import UniformTypeIdentifiers
 
@@ -51,23 +52,46 @@ import UniformTypeIdentifiers
         return s
     }
 
-    /// «Name.txt», else «Name 2.txt», «Name 3.txt»…
-    static func freeURL(in dir: URL, for title: String) -> URL {
+    /// The text as a new file «Name.txt» in `dir`, else «Name 2.txt», «Name 3.txt»…; returns where it went. Each name
+    /// is created with O_CREAT | O_EXCL | O_NOFOLLOW: a file or a symbolic link that takes the name meanwhile is passed
+    /// over, never written over or through (a check for the name and an atomic write after it left that moment open:
+    /// security pass 2026-12-14, N2).
+    static func create(_ data: Data, named title: String, in dir: URL) throws -> URL {
         let base = fileName(title)
-        let fm = FileManager.default
-        var url = dir.appendingPathComponent(base + ".txt")
-        var i = 2
-        while fm.fileExists(atPath: url.path) {
-            url = dir.appendingPathComponent("\(base) \(i).txt")
-            i += 1
+        var i = 1
+        while true {
+            let url = dir.appendingPathComponent(i == 1 ? base + ".txt" : "\(base) \(i).txt")
+            let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o666)
+            if fd < 0 {
+                let e = errno
+                // ELOOP: some systems answer a symbolic link under O_NOFOLLOW so; passed over like a taken name.
+                if (e == EEXIST || e == ELOOP) && i < 10_000 { i += 1; continue }
+                throw POSIXError(POSIXErrorCode(rawValue: e) ?? .EIO)
+            }
+            var failed: Int32 = 0
+            data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
+                guard let start = buf.baseAddress else { return }   // an empty note: the empty file is all
+                var done = 0
+                while done < buf.count {
+                    let n = Darwin.write(fd, start + done, buf.count - done)
+                    if n < 0 { if errno == EINTR { continue }; failed = errno; return }
+                    done += n
+                }
+            }
+            if failed != 0 { close(fd) } else if close(fd) != 0 { failed = errno }
+            if failed != 0 {
+                // Only the file made here, half written: removed.
+                unlink(url.path)
+                throw POSIXError(POSIXErrorCode(rawValue: failed) ?? .EIO)
+            }
+            return url
         }
-        return url
     }
 
     static func save(_ note: Note, from window: NSWindow) {
         let text = note.textSnapshot
         if let dir = folder, FileManager.default.fileExists(atPath: dir.path) {
-            write(text, to: freeURL(in: dir, for: note.title), window: window)
+            do { _ = try create(Store.utf8(text), named: note.title, in: dir) } catch { failed(dir.appendingPathComponent(fileName(note.title) + ".txt"), error, window) }
             return
         }
         let panel = NSSavePanel()
@@ -77,25 +101,17 @@ import UniformTypeIdentifiers
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: window) { r in
             guard r == .OK, let url = panel.url else { return }
-            MainActor.assumeIsolated { write(text, to: url, window: window) }
+            MainActor.assumeIsolated {
+                // The name the person chose in the panel (which asked before replacing a file): written as it is.
+                do { try Store.utf8(text).write(to: url, options: .atomic) } catch { failed(url, error, window) }
+            }
         }
     }
 
-    /// merum-cli save: into a folder, named as ⌘S names it; returns where it went.
-    static func write(_ note: Note, into dir: URL) throws -> URL {
-        let url = freeURL(in: dir, for: note.title)
-        try Store.utf8(note.textSnapshot).write(to: url, options: .atomic)
-        return url
-    }
-
-    private static func write(_ text: NSString, to url: URL, window: NSWindow) {
-        do {
-            try Store.utf8(text).write(to: url, options: .atomic)
-        } catch {
-            let a = NSAlert()
-            a.messageText = "The note could not be saved."
-            a.informativeText = "\(url.path): \(error.localizedDescription)"
-            a.beginSheetModal(for: window)
-        }
+    private static func failed(_ url: URL, _ error: Error, _ window: NSWindow) {
+        let a = NSAlert()
+        a.messageText = "The note could not be saved."
+        a.informativeText = "\(url.path): \(error.localizedDescription)"
+        a.beginSheetModal(for: window)
     }
 }
