@@ -140,13 +140,24 @@ enum Paste {
 
     private static func picture(_ pb: NSPasteboard) -> CGImage? {
         guard NSImage.canInit(with: pb) else { return nil }
-        // Raw bytes first: the picture at its own pixel size, not an icon-sized representation.
-        for t in [NSPasteboard.PasteboardType.png, .tiff, NSPasteboard.PasteboardType("public.jpeg"), NSPasteboard.PasteboardType("public.heic")] {
-            if let d = pb.data(forType: t), let i = cgImage(d) { return i }
+        // Raw bytes first: the picture at its own pixel size, not an icon-sized representation; then any other picture
+        // type ImageIO reads, so that it too is decoded within the limits (`picture(_ data:)`).
+        let first = [NSPasteboard.PasteboardType.png, .tiff, NSPasteboard.PasteboardType("public.jpeg"), NSPasteboard.PasteboardType("public.heic")]
+        let others = (pb.types ?? []).filter { !first.contains($0) && UTType($0.rawValue)?.conforms(to: .image) == true }
+        for t in first + others {
+            guard let d = pb.data(forType: t) else { continue }
+            switch picture(d) {
+            case .image(let i): return i
+            // Not handed to NSImage either: it would decode the picture whole.
+            case .tooBig: return nil
+            case .unreadable: continue
+            }
         }
         if let image = NSImage(pasteboard: pb) {
+            let pixels = image.representations.map { Double(max($0.pixelsWide, 0)) * Double(max($0.pixelsHigh, 0)) }.max() ?? 0
+            guard max(pixels, Double(image.size.width * image.size.height)) <= Double(maxDecodedPixels) else { return nil }
             var rect = CGRect(origin: .zero, size: image.size)
-            return image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+            return image.cgImage(forProposedRect: &rect, context: nil, hints: nil).map(fitted)
         }
         return nil
     }
@@ -173,12 +184,25 @@ enum Paste {
                 if let d = value as? Data, let c = pdf(d) { return c }
             }
         }
-        if pb.hasImages, let image = pb.image, let cg = image.cgImage ?? image.ciImage.flatMap({ CIContext().createCGImage($0, from: $0.extent) }) {
-            return .image(cg)
-        }
+        // A picture: its bytes first, decoded within the limits (`picture(_ data:)`); an image object with no bytes
+        // behind it through UIImage, checked against the same limits. (Until 2026-12-14 UIImage came first and
+        // decoded any picture whole: F2.)
+        var tooBig = false
         for item in pb.items {
             for (type, value) in item where UTType(type)?.conforms(to: .image) == true {
-                if let d = value as? Data, let i = cgImage(d) { return .image(i) }
+                guard let d = value as? Data else { continue }
+                switch picture(d) {
+                case .image(let i): return .image(i)
+                case .tooBig: tooBig = true
+                case .unreadable: break
+                }
+            }
+        }
+        if !tooBig, pb.hasImages, let image = pb.image {
+            let w = Double(image.size.width * image.scale), h = Double(image.size.height * image.scale)
+            if w * h <= Double(maxDecodedPixels),
+               let cg = image.cgImage ?? image.ciImage.flatMap({ CIContext().createCGImage($0, from: $0.extent) }) {
+                return .image(fitted(cg))
             }
         }
         if pb.hasURLs, let urls = pb.urls, !urls.isEmpty {
@@ -236,10 +260,63 @@ enum Paste {
         return ctx.makeImage().map { .image($0) }
     }
 
+    /// A picture's bytes decoded for reading: nil when they are not a picture ImageIO reads, or one too big to read.
     static func cgImage(_ data: Data) -> CGImage? {
-        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        // Decoded now: a lazily decoded image may outlive its data.
-        return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        if case .image(let i) = picture(data) { return i }
+        return nil
+    }
+
+    /// Pictures declaring more pixels than this are not read at all (nothing goes in, as for a picture with no text).
+    /// Why: ImageIO decodes a PNG whole even to make a reduced copy (measured 2026-12-14, macOS 27: a 12 000 x 12 000
+    /// RGBA PNG peaked at 0.9 GB for a 6 324 px thumbnail, a 30 000 x 30 000 one-bit PNG of 109 KB at 1 GB), so the cost
+    /// of reading is the declared size, ~4 bytes a pixel: 100 M is at most ~0.4 GB for a moment, which an iPhone or iPad
+    /// survives beside a big note, and holds every real picture (an iPhone panorama: 63 M).
+    static let maxDecodedPixels = 100_000_000
+
+    enum Picture {
+        case image(CGImage)
+        /// Over `maxDecodedPixels`: not decoded, and not to be handed to another decoder either.
+        case tooBig
+        case unreadable
+    }
+
+    /// The size is read first, from the header: up to `Recognition.maxPixels` the picture is decoded as it is; up to
+    /// `maxDecodedPixels` a copy reduced to `Recognition.maxPixels` (the aspect kept); beyond, nothing.
+    static func picture(_ data: Data) -> Picture {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(src) > 0,
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+              let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue, w >= 1, h >= 1 else { return .unreadable }
+        let pixels = w * h, limit = Double(Recognition.maxPixels)
+        if pixels > Double(maxDecodedPixels) { return .tooBig }
+        // Decoded now: a lazily decoded image may outlive its data. Without the transform, as the whole picture is
+        // decoded: the pixels as stored, whatever orientation the file names.
+        let image: CGImage?
+        if pixels <= limit {
+            image = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        } else {
+            // The long side; the short one may round up, so it is checked with that (fitted is the last guard).
+            var side = (max(w, h) * (limit / pixels).squareRoot()).rounded(.down)
+            while side > 1 && side * (min(w, h) * side / max(w, h)).rounded(.up) > limit { side -= 1 }
+            image = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                 kCGImageSourceThumbnailMaxPixelSize: side,
+                                                                 kCGImageSourceShouldCacheImmediately: true] as CFDictionary).map(fitted)
+        }
+        return image.map { .image($0) } ?? .unreadable
+    }
+
+    /// A picture over `Recognition.maxPixels` drawn down to it (the aspect kept); a smaller one as it is.
+    static func fitted(_ image: CGImage) -> CGImage {
+        let pixels = Double(image.width) * Double(image.height)
+        guard pixels > Double(Recognition.maxPixels) else { return image }
+        let s = (Double(Recognition.maxPixels) / pixels).squareRoot()
+        let w = max(1, Int((Double(image.width) * s).rounded(.down))), h = max(1, Int((Double(image.height) * s).rounded(.down)))
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage() ?? image
     }
 
     static func utf8(_ d: Data) -> String? {

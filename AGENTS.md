@@ -169,6 +169,12 @@ Keep both objects alive (the library holds them weakly).
   pipeline (`Recognition`, shared/recognition.swift). HTML and web archives are turned into text by
   `HTMLText` (shared/html.swift), never by NSAttributedString's HTML import, which runs WebKit and may fetch what the
   page names: nothing a paste names is ever requested.
+  Pictures are decoded within limits, by every route (a pasteboard's bytes or image object, a drop; Mac and iOS):
+  `Paste.picture(data)` reads the size from the header first; up to `Recognition.maxPixels` (40 M) it decodes the
+  picture, up to `Paste.maxDecodedPixels` (100 M declared) a copy reduced to 40 M (ImageIO's thumbnail; it still
+  decodes a PNG whole for a moment, hence the second limit), beyond that nothing (no text goes in; no other decoder
+  gets it). Vision's 1.5x upscale never passes 40 M, and tiles are read two at a time. Why: a PNG of a few KB may
+  declare 30 000 x 30 000 px and killed the app on an iPhone or iPad (security pass 2026-12-14).
 - A paste that waits (a picture read by Vision: ~0.4 s, over a minute the first time after a restart while Vision
   prepares its model): `await library.paste(content, into: note, replacing: selection) -> NSRange?` does it all; or
   `beginPaste(in:replacing:) -> PendingPaste`, then `finishPaste(_:with:)` / `cancelPaste(_:)`. Meanwhile the person

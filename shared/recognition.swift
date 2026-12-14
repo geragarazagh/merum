@@ -33,7 +33,21 @@ enum Recognition {
 
     static let ciContext = CIContext()
 
+    /// The most pixels a picture is read at, and the most an upscaled copy may have: 40 M (160 MB as RGBA). Why: a
+    /// picture is decoded whole and Vision gets it and copies of it (the 1.5x upscale, tiles), so an unbounded picture
+    /// (a PNG of a few KB may declare 30 000 x 30 000 px: 3.6 GB decoded) killed the app on an iPhone or iPad
+    /// (security pass 2026-12-14, F2). 40 M keeps every real screenshot whole (a 6K display: 20 M) and an iPhone's 48 MP
+    /// photo nearly so (read at 40 M, 9 % smaller each way, where text is still large), while the picture and its
+    /// largest copy stay within ~320 MB on a phone. Paste decodes a bigger one reduced to this (Paste.picture).
+    static let maxPixels = 40_000_000
+
+    /// `scale` up, but never past `maxPixels` (a picture already at the limit is read as it is).
     static func upscaled(_ image: CGImage, _ scale: CGFloat) -> CGImage {
+        let w = Double(image.width), h = Double(image.height)
+        var scale = min(Double(scale), (Double(maxPixels) / max(w * h, 1)).squareRoot())
+        // The result's extent is rounded out to whole pixels: that size must keep within the limit too.
+        while scale > 1 && (w * scale).rounded(.up) * (h * scale).rounded(.up) > Double(maxPixels) { scale *= 0.9999 }
+        guard scale > 1 else { return image }
         let f = CIFilter(name: "CILanczosScaleTransform")!
         f.setValue(CIImage(cgImage: image), forKey: kCIInputImageKey)
         f.setValue(scale, forKey: kCIInputScaleKey)
@@ -313,8 +327,13 @@ enum Recognition {
                 tiles.append(CGRect(x: x, y: y, width: min(tileW, w - x), height: min(tileH, h - y)))
             }
         }
+        // Two tiles at a time, as many as the gate lets Vision read: each tile's upscaled copy (3000 x 1950 px, 23 MB)
+        // is made when its turn comes. All at once, a picture at maxPixels (30 tiles) held ~700 MB of copies waiting
+        // at the gate (F2). The result is the same: the tiles are put back in order.
         let found = try await withThrowingTaskGroup(of: (Int, [Line]).self) { group in
-            for (i, t) in tiles.enumerated() {
+            var next = tiles.enumerated().makeIterator()
+            func add() {
+                guard let (i, t) = next.next() else { return }
                 group.addTask {
                     guard let c = image.cropping(to: t) else { return (i, []) }
                     let map = { (b: CGRect) in CGRect(x: (t.minX + b.minX * t.width) / CGFloat(w), y: 1 - (t.minY + (1 - b.minY) * t.height) / CGFloat(h),
@@ -323,7 +342,10 @@ enum Recognition {
                     return (i, inTile.map { l in Line(text: l.text, box: map(l.box), boxOf: { l.boxOf($0).map(map) }) })
                 }
             }
-            return try await group.reduce(into: [(Int, [Line])]()) { $0.append($1) }.sorted { $0.0 < $1.0 }.flatMap(\.1)
+            add(); add()
+            var done: [(Int, [Line])] = []
+            while let r = try await group.next() { done.append(r); add() }
+            return done.sorted { $0.0 < $1.0 }.flatMap(\.1)
         }
         func same(_ a: CGRect, _ b: CGRect) -> Bool {
             let i = a.intersection(b)

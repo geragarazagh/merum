@@ -6,6 +6,7 @@ import PDFKit
 import CloudKit
 import Darwin
 import Network
+import Compression
 
 // MARK: harness
 
@@ -1601,6 +1602,90 @@ func card(_ text: String, points: CGFloat = 26) -> CGImage {
     }
 }
 
+/// A PNG that declares w x h one-bit grey pixels, all black, built without ever holding them: a few KB that decode to
+/// w x h bytes or more (the security pass's «small PNG declaring 30 000 x 30 000»).
+func declaredPNG(_ w: Int, _ h: Int) -> Data {
+    func be(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8(v >> 16 & 255), UInt8(v >> 8 & 255), UInt8(v & 255)] }
+    func crc(_ d: [UInt8]) -> UInt32 {
+        var c: UInt32 = 0xFFFF_FFFF
+        for b in d { c ^= UInt32(b); for _ in 0..<8 { c = c & 1 != 0 ? (c >> 1) ^ 0xEDB8_8320 : c >> 1 } }
+        return ~c
+    }
+    func chunk(_ type: String, _ body: [UInt8]) -> [UInt8] { let t = Array(type.utf8); return be(UInt32(body.count)) + t + body + be(crc(t + body)) }
+    // Each row: filter byte 0 and (w + 7) / 8 zero bytes, deflated by zlib 64 rows at a time.
+    let row = (w + 7) / 8 + 1
+    var s = compression_stream(dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!, dst_size: 0,
+                               src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!, src_size: 0, state: nil)
+    compression_stream_init(&s, COMPRESSION_STREAM_ENCODE, COMPRESSION_ZLIB)
+    defer { compression_stream_destroy(&s) }
+    let zeros = [UInt8](repeating: 0, count: row * 64)
+    var deflated: [UInt8] = [], buf = [UInt8](repeating: 0, count: 1 << 16), left = h
+    zeros.withUnsafeBufferPointer { z in
+        repeat {
+            let n = min(left, 64); left -= n
+            s.src_ptr = z.baseAddress!; s.src_size = n * row
+            let flags = left == 0 ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+            var status: compression_status
+            repeat {
+                status = buf.withUnsafeMutableBufferPointer { b in s.dst_ptr = b.baseAddress!; s.dst_size = b.count; return compression_stream_process(&s, flags) }
+                deflated += buf[0..<(buf.count - s.dst_size)]
+            } while s.src_size > 0 || (left == 0 && status == COMPRESSION_STATUS_OK)
+        } while left > 0
+    }
+    // zlib's wrapper around the raw deflate stream: header, and Adler-32 of all-zero data (a = 1, b = length).
+    let adler = 1 | UInt32(UInt64(row) * UInt64(h) % 65521) << 16
+    return Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] + chunk("IHDR", be(UInt32(w)) + be(UInt32(h)) + [1, 0, 0, 0, 0])
+                + chunk("IDAT", [0x78, 0x01] + deflated + be(adler)) + chunk("IEND", []))
+}
+
+@MainActor func testBigPictures() async {
+    await agroup("Paste: a picture is read at most at 40 M pixels; one declaring over 100 M is not decoded") {
+        let pb = NSPasteboard(name: NSPasteboard.Name("merum-test-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        // Declares 900 M pixels in 109 KB: not decoded at all, by the bytes or by NSImage, and nothing goes in.
+        let bomb = declaredPNG(30_000, 30_000)
+        check(bomb.count < 200_000, "\(bomb.count) bytes")
+        let before = footprintMB()
+        if case .tooBig = Paste.picture(bomb) {} else { check(false, "30 000 x 30 000 is too big") }
+        eq(Paste.cgImage(bomb) == nil, true)
+        pb.clearContents(); pb.setData(bomb, forType: .png)
+        eq(Paste.content(of: pb), nil, "nothing reads as text")
+        check(footprintMB() - before < 100, "not decoded: \(Int(footprintMB() - before)) MB more")
+        // 81 M declared: a copy reduced to 40 M, the aspect kept.
+        guard let reduced = Paste.cgImage(declaredPNG(9_000, 9_000)) else { check(false, "9 000 x 9 000 decodes"); return }
+        check(reduced.width * reduced.height <= Recognition.maxPixels && reduced.width * reduced.height > Recognition.maxPixels * 99 / 100,
+              "\(reduced.width) x \(reduced.height)")
+        eq(reduced.width, reduced.height)
+        let wide = Paste.cgImage(declaredPNG(16_000, 3_000))!
+        check(wide.width * wide.height <= Recognition.maxPixels, "\(wide.width) x \(wide.height)")
+        check(abs(Double(wide.width) / Double(wide.height) - 16.0 / 3) < 0.01, "aspect \(wide.width) x \(wide.height)")
+        // The upscale for Vision never grows a picture past the limit; a small one still gets its 1.5x.
+        let up = Recognition.upscaled(reduced, 1.5)
+        check(up.width * up.height <= Recognition.maxPixels, "upscaled \(up.width) x \(up.height)")
+        let x = card("x"), small = Recognition.upscaled(x, 1.5)
+        check(abs(Double(small.width) - Double(x.width) * 1.5) <= 1, "\(x.width) → \(small.width)")
+        // A real picture over the limit (48 M, 8 000 x 6 000, text in it) pasted as PNG: read reduced, its text found.
+        let text = "Merum reads it smaller"
+        let ctx = CGContext(data: nil, width: 8_000, height: 6_000, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        ctx.setFillColor(gray: 1, alpha: 1); ctx.fill(CGRect(x: 0, y: 0, width: 8_000, height: 6_000))
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 400), .foregroundColor: NSColor.black])
+            .draw(at: NSPoint(x: 300, y: 2_800))
+        NSGraphicsContext.restoreGraphicsState()
+        let png = NSMutableData()
+        let dest = CGImageDestinationCreateWithData(png as CFMutableData, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, ctx.makeImage()!, nil); CGImageDestinationFinalize(dest)
+        pb.clearContents(); pb.setData(png as Data, forType: .png)
+        guard case .image(let got) = Paste.content(of: pb) else { check(false, "the big picture pasted"); return }
+        check(got.width * got.height <= Recognition.maxPixels && got.width > 7_000, "\(got.width) x \(got.height)")
+        let t = Date()
+        let read = await Paste.recognize(got)
+        print("    Vision read the 48 M picture reduced to \(got.width) x \(got.height) in \(ms(t))")
+        eq(read, text)
+    }
+}
+
 // MARK: Line breaks
 
 /// Every kind of break a text can carry: LF, CR LF, CR, U+2028, U+2029, NEL, vertical tab, form feed.
@@ -2000,6 +2085,7 @@ func oldFacts(_ s: String) -> (Int, Int, Int) {
         testStore()
         await testSync()
         await testPaste()
+        await testBigPictures()
         await testLineBreaks()
         await testFacts()
     }
