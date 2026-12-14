@@ -158,6 +158,9 @@ import Vision
         if args.contains("-shotsMany") {
             for i in 1...25 { _ = make("Short note \(i): a line of plain text.") }
         }
+        // The texts above went into the storages behind the library's back: one more change of the list (a note made
+        // and deleted) makes the rows read them, or the last note's row says «No additional text».
+        lib.delete([lib.newNote()])
         // -shotsNone: no notes at all (the empty library).
         if args.contains("-shotsNone") { lib.delete(lib.notes) }
         lib.history.undoManager.removeAllActions()
@@ -185,6 +188,14 @@ import Vision
         // A UI test waits for this: the shown text view named «shots-ready».
         model.editors.container.shown?.accessibilityIdentifier = "shots-ready"
         say("shots ready")
+        // -shotsNoKeyboard: no input at all once the open has settled (its keyboard retries end within 2 s): no caret,
+        // and on the iPad no hardware keyboard's shortcuts bar, which the dock would keep holding the input for.
+        if args.contains("-shotsNoKeyboard") {
+            await pause(3000)
+            let c = model.editors.container
+            if let tv = c.shown, tv.isFirstResponder { _ = tv.resignFirstResponder() }
+            if c.dock.isFirstResponder { _ = c.dock.resignFirstResponder() }
+        }
     }
 
     /// A screenshot-like picture of a recipe, drawn here, for the paste-a-picture note.
