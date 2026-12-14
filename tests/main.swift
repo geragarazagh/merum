@@ -809,6 +809,9 @@ final class FakeServer: @unchecked Sendable {
     var assetLimit = Int.max
     /// Texts over this many UTF-16 units lose their text on serverRecordChanged conflicts (CloudKit omits CKAsset on conflict records).
     var conflictAssetLimit = Int.max
+    /// Texts over this many UTF-16 units come in conflicts as CloudKit might send a big note's record: `text` empty and
+    /// no textAsset key at all, read by CloudKitDatabase.conflictNote as the app reads it (N1).
+    var conflictWithoutAssetKey = Int.max
     /// Deletions the next fetch reports although the records are there (a stale tombstone, a record made again).
     var staleDeletions: [UUID] = []
     var modifies = 0, savedTexts = 0
@@ -869,6 +872,12 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
                 guard n.tag == current.tag else {
                     var s = current
                     if let t = s.text, t.length > server.conflictAssetLimit { s.text = nil }
+                    if let t = current.text, t.length > server.conflictWithoutAssetKey {
+                        let rec = CKRecord(recordType: "Note", recordID: CKRecord.ID(recordName: n.id.uuidString))
+                        rec["title"] = current.title as NSString
+                        rec["text"] = "" as NSString
+                        s.text = CloudKitDatabase.conflictNote(rec)!.text
+                    }
                     saved[n.id] = .conflict(server: s)
                     continue
                 }
@@ -1432,6 +1441,42 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         await inFlight.value
         eq(concurrent, .newData, "push during active run waits for re-fetch")
         eq(b.lib.note(id: n2.id)?.text, "while running")
+    }
+
+    await agroup("Sync: a conflict record with no textAsset key at all loses no text (N1)") {
+        // An empty text with no asset beside it is missing in a conflict; fetched, it is an empty note; inline text stays.
+        let rec = CKRecord(recordType: "Note", recordID: CKRecord.ID(recordName: UUID().uuidString))
+        rec["text"] = "" as NSString
+        check(CloudKitDatabase.conflictNote(rec) != nil && CloudKitDatabase.conflictNote(rec)?.text == nil, "empty, no asset: missing")
+        eq(CloudKitDatabase.note(rec)?.text as String?, "", "a fetched record with an empty text is an empty note")
+        rec["text"] = "inline" as NSString
+        eq(CloudKitDatabase.conflictNote(rec)?.text as String?, "inline")
+        // A's change is up; B's edit meets it as a conflict whose record carries an empty text and no textAsset key.
+        let server = FakeServer()
+        let a = Device(server), b = Device(server)
+        let n = a.lib.newNote()
+        edit(a.lib, n, NSRange(location: 0, length: 0), "line one\nline two\n"); endEvent()
+        await settle([a, b])
+        guard let nb = b.lib.note(id: n.id) else { check(false, "note synced to B"); return }
+        edit(a.lib, n, NSRange(location: 9, length: 4), "LINE"); await a.run()
+        edit(b.lib, nb, NSRange(location: 0, length: 4), "LINE")
+        server.conflictWithoutAssetKey = 5
+        await b.run()
+        eq(nb.text, "LINE one\nLINE two\n", "fetched whole and merged: A's change kept, not read as deleted")
+        eq(server.records[n.id]?.text, "LINE one\nLINE two\n", "the merge went up")
+        check(b.sync.idle, "nothing stranded")
+        server.conflictWithoutAssetKey = .max
+        await settle([a, b])
+        eq(n.text, "LINE one\nLINE two\n")
+        // A note really emptied on A, met the same way: one fetch, then empty on both, B's edit merged in.
+        edit(a.lib, n, NSRange(location: 0, length: n.length), ""); await a.run()
+        edit(b.lib, nb, NSRange(location: nb.length, length: 0), "tail")
+        server.conflictWithoutAssetKey = -1
+        await b.run()
+        server.conflictWithoutAssetKey = .max
+        await settle([a, b])
+        eq(nb.text, n.text); check(b.sync.idle && a.sync.idle, "settled")
+        eq(a.errors + b.errors, [])
     }
 
     await agroup("Sync: big-note conflict without CKAsset fetches missing text and retries if still unavailable") {

@@ -817,7 +817,7 @@ final class CloudKitDatabase: CloudDatabase, @unchecked Sendable {
                 case .success(let rec): saved[id] = .saved(meta: Self.meta(rec), tag: rec.recordChangeTag)
                 case .failure(let e):
                     let ck = e as? CKError
-                    if ck?.code == .serverRecordChanged, let server = ck?.serverRecord, let n = Self.note(server) { saved[id] = .conflict(server: n) }
+                    if ck?.code == .serverRecordChanged, let server = ck?.serverRecord, let n = Self.conflictNote(server) { saved[id] = .conflict(server: n) }
                     else if ck?.code == .unknownItem { saved[id] = .gone }
                     else { saved[id] = .failed(Self.map(e)) }
                 }
@@ -880,6 +880,18 @@ final class CloudKitDatabase: CloudDatabase, @unchecked Sendable {
                          position: (r["position"] as? NSNumber)?.doubleValue ?? 0,
                          renamed: ((r["renamed"] as? NSNumber)?.intValue ?? 0) != 0,
                          pinned: ((r["pinned"] as? NSNumber)?.intValue ?? 0) != 0, text: text, meta: meta(r), tag: r.recordChangeTag)
+    }
+
+    /// The server's record that comes with a conflict (CKError.serverRecordChanged). CloudKit does not download assets
+    /// into it: a big note's asset comes without its file and `note` reads no text (fetched whole, then merged). Should
+    /// the record come without the textAsset key at all, its empty `text` (a big note keeps it empty) would read as the
+    /// whole text deleted, and the merge would keep only this device's edits (security pass 2026-12-14, N1; Apple does
+    /// not document which, and a report of 2016 shows the key there without a file). So an empty text with no asset
+    /// beside it is missing here too: a note really emptied elsewhere costs one fetch, which reads it as empty (`note`).
+    static func conflictNote(_ r: CKRecord) -> CloudNote? {
+        guard var n = note(r) else { return nil }
+        if r["textAsset"] == nil, n.text?.length == 0 { n.text = nil }
+        return n
     }
 
     static func meta(_ r: CKRecord) -> Data {

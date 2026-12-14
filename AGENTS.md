@@ -157,6 +157,10 @@ Keep both objects alive (the library holds them weakly).
   nothing unless the library's folder is `Store.defaultDirectory`: a copy run on a scratch folder (`--data`) must set
   `sync.anyFolder = true` before `start()` to sync on purpose, else it would fetch the person's notes and send its
   test deletions to every device.
+- The server record a conflict (serverRecordChanged) brings has no downloaded asset: a big note's text reads as
+  missing and is fetched whole before any merge. One with an empty `text` and no `textAsset` key at all counts as
+  missing too (`CloudKitDatabase.conflictNote`), so a big note's empty placeholder is never merged as «everything
+  deleted»; a note really emptied costs one fetch.
 - Numbers from iCloud are checked (`Sync.sane`): a position must be finite and within ±10¹², a date between 2001 and a
   year from now, else the local value stays (a new note goes last, dated now); notes.json is repaired the same way on
   load and never gets a non-finite number. A record whose text did not come down keeps the note's old version: no
