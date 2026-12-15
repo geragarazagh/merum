@@ -2,11 +2,11 @@
 
 # Merum
 
-Plain-text notes for Mac and iPhone: a hot key shows them over any Mac app, and anything pasted becomes text.
+Plain-text notes for Mac, iPhone and iPad: a hot key shows them over any Mac app, and anything pasted becomes text.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/scene.webp"><img src="docs/scene-light.webp" width="830" alt="Page 61 of the 1670 Toulouse Diophantus in Preview with Fermat’s margin note, “Hanc marginis exiguitas non caperet”; beside it Merum holding the note as text, pasted from a picture of the page, as the Mac read it"></picture>
 
-Apple silicon Mac; iPhone.
+Apple silicon Mac; iPhone; iPad.
 
 ## Install
 
@@ -16,4 +16,4 @@ brew install geragarazagh/tap/merum
 
 Or download [`Merum.dmg`](https://github.com/geragarazagh/merum/releases/latest/download/Merum.dmg).
 
-iPhone: [App Store](https://apps.apple.com/app/id6839201907).
+iPhone and iPad: [App Store](https://apps.apple.com/app/id6839201907).
