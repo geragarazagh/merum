@@ -70,6 +70,9 @@ enum Recognition {
     actor Gate {
         // A stalled request keeps its slot, so a new one enters after waiting 15 s however full it looks.
         private var free = 2
+        // Requests let in past the two by expire(): they took no slot, so their leave() gives none back. Without this
+        // count every such entry added a slot for good (free rose to 3, 4, ... once they left) and the limit was lost.
+        private var over = 0
         private var waiting: [CheckedContinuation<Void, Never>] = []
         func enter() async {
             if free > 0 { free -= 1; return }
@@ -79,10 +82,11 @@ enum Recognition {
             }
         }
         func leave() {
+            if over > 0 { over -= 1; return }
             if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
         }
         private func expire() {
-            if !waiting.isEmpty { waiting.removeFirst().resume() }
+            if !waiting.isEmpty { over += 1; waiting.removeFirst().resume() }
         }
     }
     static let gate = Gate()
