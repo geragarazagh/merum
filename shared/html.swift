@@ -105,7 +105,7 @@ enum HTMLText {
                 case "li":
                     lineBreak()
                     if !closing {
-                        if let last = lists.last, let n = last { out += "\(n). "; lists[lists.count - 1] = n + 1 } else { out += "• " }
+                        if let last = lists.last, let n = last { out += "\(n). "; lists[lists.count - 1] = n &+ 1 } else { out += "• " }
                     }
                 case "tr": lineBreak(); cellInRow = 0
                 case "td", "th":
