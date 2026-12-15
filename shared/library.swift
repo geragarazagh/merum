@@ -464,5 +464,8 @@ import UIKit
         return Ordinal.noteName(i)
     }
 
-    nonisolated static func closestTextSize(_ v: Int) -> Int { textSizes.min { abs($0 - v) < abs($1 - v) }! }
+    /// In Double: a textSize near Int.min (a broken notes.json) made the Int difference overflow and trap at launch.
+    nonisolated static func closestTextSize(_ v: Int) -> Int {
+        textSizes.min { abs(Double($0) - Double(v)) < abs(Double($1) - Double(v)) }!
+    }
 }
