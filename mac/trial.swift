@@ -43,7 +43,17 @@ import Carbon.HIToolbox
     static func run(_ path: String, app: App) {
         // Never on the person's notes or anything that syncs with an iCloud account: a script that deletes would
         // delete there too. A trial needs --data and runs only while sync is off for that folder.
-        guard CommandLine.arguments.contains("--data"), app.sync == nil || app.sync?.anyFolder == false && app.library.store?.dir != Store.defaultDirectory else {
+        // Whether sync started (Sync.start resolves links, so its own word) and the folder itself, not its spelling: an
+        // ad hoc build has no Sync at all, and a link to the notes folder or another case of its name compared unequal.
+        func same(_ a: URL, _ b: URL) -> Bool {
+            if a.standardizedFileURL.resolvingSymlinksInPath().path == b.standardizedFileURL.resolvingSymlinksInPath().path { return true }
+            let k: Set<URLResourceKey> = [.fileResourceIdentifierKey]
+            guard let x = try? a.resourceValues(forKeys: k).fileResourceIdentifier,
+                  let y = try? b.resourceValues(forKeys: k).fileResourceIdentifier else { return false }
+            return x.isEqual(y)
+        }
+        guard CommandLine.arguments.contains("--data"), app.sync?.started != true,
+              !(app.library.store.map { same($0.dir, Store.defaultDirectory) } ?? false) else {
             FileHandle.standardError.write(Data("Trials run only on a --data folder that does not sync.\n".utf8))
             exit(2)
         }
