@@ -703,8 +703,8 @@ enum PushOutcome: Equatable {
         guard let s = try? JSONDecoder().decode(State.self, from: data) else { return }
         func ids(_ a: [String]) -> Set<UUID> { Set(a.compactMap(UUID.init(uuidString:))) }
         token = s.token
-        metas = Dictionary(uniqueKeysWithValues: s.metas.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } })
-        tags = Dictionary(uniqueKeysWithValues: s.tags.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } })
+        metas = Dictionary(s.metas.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } }, uniquingKeysWith: { a, _ in a })
+        tags = Dictionary(s.tags.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } }, uniquingKeysWith: { a, _ in a })
         dirtyText = ids(s.dirtyText); dirtyFields = ids(s.dirtyFields); deletes = ids(s.deletes)
         zoneReady = s.zoneReady; subscribed = s.subscribed; userID = s.userID
     }
