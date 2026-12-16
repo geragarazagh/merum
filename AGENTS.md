@@ -58,7 +58,7 @@ One `Library` object per process owns everything; the UI only reads it and calls
   Undo of a text step in a note not on screen calls `history.reveal(note, selection)` so the UI switches to it first.
   Registrations use a per-note target so a change arriving from another device can drop only that note's text steps
   (`removeAllActions(withTarget:)`). Action names in Apple's words: «Typing», «Paste», «Cut», «Delete», «Delete
-  Note», «Delete Notes», «New Note», «Rename Note», «Move Note». The history lives while the app runs; quitting
+  Note», «Delete Notes», «New Note», «Rename Note», «Move Note», «Replace» (`merum-cli write`). The history lives while the app runs; quitting
   ends it. There is no Trash and no Recently Deleted.
 - `Store`: files in one removable place. Mac `~/Library/Application Support/Merum/`, iPhone the app container's
   Application Support/Merum. `notes.json` (metadata, sort), `Notes/<id>.txt` (UTF-8 text, one file per note),
@@ -88,7 +88,7 @@ One `Library` object per process owns everything; the UI only reads it and calls
 ### The core's API as built (main thread unless said; kept true by whoever changes shared/)
 
 Startup: `let library = Library(store: Store())` (loads everything: ~40 ms for a 10 M-character note); then, only when
-`Sync.available` (the build carries the CloudKit entitlement; without it `CKContainer` would stop the process),
+`Sync.available` (on the Mac: the build carries the CloudKit entitlement; on iOS always true, the gate there is the `MERUM_ICLOUD` condition; without it `CKContainer` would stop the process),
 `Sync(library:, database: CloudKitDatabase()).start()`; `SettingsSync(library:).start()` (checks its own entitlement).
 Keep both objects alive (the library holds them weakly).
 
@@ -141,7 +141,7 @@ Keep both objects alive (the library holds them weakly).
   notifications and passes them on; the subscription is silent, content-available), `Sync.available`. Deviations: a
   note deleted on one device and edited on the other comes back with the edits (never lose text); a record whose text
   is too big to be inline (`Sync.inlineLimit`, 500 000 UTF-8 bytes) carries it in `textAsset`; uploads 1.5 s after the
-  last edit (5 s for big texts). The three-way merge runs off the main thread for texts over 200 000 units (10 M
+  last edit (5 s for big texts). The three-way merge runs off the main thread when local and remote together reach 200 000 units (10 M
   characters: ~40 ms, both sides rewritten: ~0.7 s) and is applied only if the note was not typed into meanwhile,
   else merged again from the new text: no conflict stalls typing. Another iCloud account signed in (decided): sync
   starts over against it, local notes stay and go up to it; nothing is ever lost.
@@ -206,7 +206,7 @@ Keep both objects alive (the library holds them weakly).
 
 - App ID `com.geragaraza.merum` (one for Mac and iPhone) has iCloud (CloudKit, container `iCloud.com.geragaraza.merum`,
   key-value storage) and Push Notifications, registered by Xcode's automatic signing from a throwaway XcodeGen wrapper
-  (release.md, «iCloud in a Developer ID app»). The container exists in the team's account.
+  (the owner's own notes, not in this repository). The container exists in the team's account.
 - `Merum.provisionprofile` beside the source (out of git, .gitignore): «Mac Team Direct Provisioning Profile:
   com.geragaraza.merum», Developer ID, all Macs, expires 2044-11-20. A Developer ID build copies it to
   `Contents/embedded.provisionprofile` before signing and signs the app (hardened runtime, no sandbox) with exactly
@@ -222,8 +222,8 @@ Keep both objects alive (the library holds them weakly).
   `SettingsSync.available` read the entitlements and stay off; without them CKContainer would stop the process).
 - The app registers for remote notifications at launch (Mac `NSApp.registerForRemoteNotifications()`, iPhone
   `UIApplication.shared.registerForRemoteNotifications()` plus `UIBackgroundModes` `remote-notification`) and hands
-  every notification to `sync.handlePush(_:)`. iPhone entitlements: the same container, services, key-value store
-  and `aps-environment` (Xcode writes development for device builds, production on App Store export).
+  every notification to `sync.handlePush(_:)` (iPhone: `handlePushAndWait(_:)`). iPhone entitlements: the same container, services, key-value store
+  and `aps-environment` (ios/project.yml: development in Debug, production in Release).
   In ios/project.yml: the entitlements on the Merum target, `UIBackgroundModes` `remote-notification`, and the
   compilation condition `MERUM_ICLOUD` (target level, so Debug keeps DEBUG beside it) that starts Sync and
   SettingsSync. A Debug build launched with `-merumCloudCheck` (ios/app/CloudCheck.swift) makes a note, waits for the
@@ -252,7 +252,7 @@ Keep both objects alive (the library holds them weakly).
   look), and any other window of the app floats too when it becomes key. `window.swift` the window: first size
   926 x 606 (TextEdit's 98 x 32 characters in 13 pt SF, sidebar 241; cut to a smaller screen's visible area), the
   minimum measured, not set: `sizer.swift` lays a copy of the bar out in a window never shown until a button would go
-  into the » overflow or Search would fold to its magnifier (the fixed bar: 563 x 352 pt on macOS 27, 607 x 356 on 13, measured 2026-12-10; the last point of the search plus one, a fit that holds reached from a narrower and from a wider window), counting only
+  into the » overflow or Search would fold to its magnifier (about 601 pt wide on macOS 27 with the «…» item, 2026-12-11; 563 x 352 before it, 607 x 356 on 13; the last point of the search plus one, a fit that holds reached from a narrower and from a wider window), counting only
   what the bar shows at its widest, and how much more the note's part needs beside a wider sidebar (a third of a point a
   point on macOS 13 and 27: the sidebar is never dragged wider than leaves it), kept in the defaults with the bar's items and the system it was measured on, cut to the screen's visible
   area; one minimum with the sidebar shown or hidden (the
@@ -260,13 +260,13 @@ Keep both objects alive (the library holds them weakly).
   than the window leaves beside the narrowest whole note. The system's window moves (tiles, Center, Fill, Return to
   Previous Size, drag out) are the window manager's and AppKit's own, with the frame autosave carrying the tiling
   state; nothing of ours sets the frame while they run. Toolbar: one fixed set (owner's decision 2026-12-10): sidebar
-  button, the sidebar's tracking separator, then the note's name (the title), New Note, Search (`MainWindow.barItems`).
+  button, the sidebar's tracking separator, then the note's name (the title), New Note, «…» (Sort By), Search (`MainWindow.barItems`).
   No customisation and no display-mode menu (`allowsUserCustomization` false; `allowsDisplayModeCustomization` false
   on macOS 15+, where AppKit would offer Icon and Text even with customisation off; before 15 it offers it only with
   customisation on); nothing autosaved, and the configuration older builds autosaved (`NSToolbar Configuration Merum`)
   is deleted at launch. Nothing goes before the tracking separator: on macOS 27 an item there made the bar lay itself out
-  on every display cycle (50-90 % CPU idle). Share, Pin, Rename, Save…, Sort By and Delete are in the menu bar and the
-  list's right-click menu; Share is the system's `NSSharingServicePicker.standardShareMenuItem`, made each time File or
+  on every display cycle (50-90 % CPU idle). Pin, Rename, Copy, Share and Delete are in the list's right-click
+  menu, Save… is ⌘S (the menu bar is never shown, its menus exist for their keys); Share is the system's `NSSharingServicePicker.standardShareMenuItem`, made each time File or
   the right-click menu opens, the item holding its picker (on macOS 13 the picker is its only, weak, target).
   `trial barcheck` (mac/barcheck.swift) checks the bar at rest: the fixed items, nothing in », no right-click menu, no
   idle layout, CPU ~0.
@@ -282,10 +282,12 @@ Keep both objects alive (the library holds them weakly).
   a view of a note deleted while open and brought back by ⌘Z used to stay attached, one more after every ⌘A ⌘⌫ ⌘Z,
   and every edit and resize laid the text out once more), edits reported to History, paste
   through Paste and `library.paste` for pictures, the counts line (`Facts.of`); `menu.swift`; `hotkey.swift` (default
-  ⌥⌘M, `Shortcut.standard`); `settings.swift`; `save.swift`; `cli.swift` (merum-cli: every note action, window action and setting; reads go to the running app or the store, every change is made by the app itself, started with --background when it does not run, so Library, History, Store and Sync see it; the port is `<bundle id>.cli`, so a TEST=1 copy answers only its own CLI. The port answers any process of this user, so nothing on it writes a file: `save` is written by the CLI's own process (the text as `cat` reads it, into FOLDER resolved against the CLI's current folder, or Save To), and every save into a folder creates «Name.txt», «Name 2.txt»… with O_EXCL | O_NOFOLLOW (`Saver.create`), never over a file or through a link; `save-to FOLDER` is resolved and checked by the CLI. Arguments are checked before anything starts: an unknown flag, `--json` or `--all` on a command that does not take them, or a single-dash word other than -h / -V exits 1 without starting the app; `--login` is the login start only as the one argument, security pass 2026-12-14); `clipboard.swift`; `updates.swift`;
+  ⌥⌘M, `Shortcut.standard`); `settings.swift`; `save.swift`; `cli.swift` (merum-cli: every note action, window action and setting; reads go to the running app or the store, every change is made by the app itself, started with --background when it does not run, so Library, History, Store and Sync see it; the port is `<bundle id>.cli`, so a TEST=1 copy answers only its own CLI. The port answers any process of this user, so nothing on it writes a file: `save` is written by the CLI's own process (the text as `cat` reads it, into FOLDER resolved against the CLI's current folder, or Save To), and every save into a folder creates «Name.txt», «Name 2.txt»… with O_EXCL | O_NOFOLLOW (`Saver.create`), never over a file or through a link; `save-to FOLDER` is resolved and checked by the CLI. Arguments are checked before anything starts: an unknown flag, `--json` or `--all` on a command that does not take them, or a single-dash word other than -h / -V exits 1 without starting the app (a wrong value, such as an unknown sort, is refused by the app once it runs); `--login` is the login start only as the one argument, security pass 2026-12-14); `clipboard.swift`; `updates.swift`;
   `icon.swift` (`icon --document`); `trial.swift` scripted checks in ad hoc builds only, refused on the real notes
   folder or a folder that syncs, with no hot key of their own; `TEST=1 ./build` makes «Merum Test.app»
   (com.geragaraza.merum.test) to run beside an installed Merum.
+- The Mac App Store edition is `STORE=1 ./build` (`-D APPSTORE`): sandboxed, no Sparkle, no merum-cli, Save To kept as a
+  security-scoped bookmark.
 - Mac-only settings in the app's defaults (hot key, Keep on Top, Save To, spelling, the window's frame, its measured
   minimum, the caret of the note open at quit); the notes in the core's Store only. Apple's frameworks add two caches of their own, measured
   2026-11-25 and not ours to stop: `~/Library/Caches/CloudKit/com.geragaraza.merum` (CloudKit, a signed build) and
@@ -297,7 +299,7 @@ Keep both objects alive (the library holds them weakly).
   refused with a Developer ID or Apple Distribution SIGN_ID); a private clipboard, nothing of the person's touched. Menu steps in a
   trial are not events and share one undo group; keys are posted events and behave as typed.
 
-## The iPad (ios/app/Split.swift; branch `ipad`, 2026-12-12)
+## The iPad (ios/app/Split.swift; since 2026-12-12)
 
 The Mac's layout in touch form, not the iPhone app stretched. The iPhone never runs any of it: SceneDelegate gives the
 iPhone `UIHostingController(RootView)` exactly as before, the iPad a `SplitController`.
@@ -418,7 +420,7 @@ except the paste with no keyboard on the 18 Pro Max (main -605, now +82).
 Text engine, 2026-11-25, MacBook Pro M3 Pro, macOS 27.2.1. NSTextView in an offscreen 700 x 800 pt window, plain text,
 system font 13 pt, wrapping to the width; every number includes layout and drawing of the window (displayIfNeeded +
 CATransaction.flush). TK1 = TextKit 1, NSLayoutManager with allowsNonContiguousLayout; TK2 = NSTextLayoutManager.
-«W&P» = bench/war-and-peace.txt (3.0 M UTF-16 units), «10M» = bench/ten-million.txt (10.0 M).
+«W&P» = war-and-peace.txt (3.0 M UTF-16 units), «10M» = ten-million.txt (10.0 M), in `../bench` beside the repository, not in git.
 
 | | TK1 W&P | TK2 W&P | TK1 10M | TK2 10M |
 |---|---|---|---|---|

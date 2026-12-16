@@ -18,14 +18,14 @@ merum-cli --help
 /Applications/Merum.app/Contents/MacOS/Merum --help
 ```
 
-If neither works, tell the user Merum is not installed and stop. `merum-cli --help` lists every command.
+If neither works, tell the user Merum is not installed, or is the Mac App Store edition, which has no command line, and stop. `merum-cli --help` lists every command.
 
 ## Notes
 
 A NOTE is its number in the list (from 1), its name (exact, then any case) or its id from `list --json`. Numbers follow the app's sort, so after a change that reorders the list, take numbers from a fresh `list` or use ids.
 
 ```sh
-merum-cli list [--json]                 # number, name, characters, date edited, pinned
+merum-cli list [--json]                 # number, name, length in UTF-16 units, date edited, pinned
 merum-cli cat 1                         # the text exactly as stored
 merum-cli cat --all                     # every note, each under «==> name <==»
 merum-cli search "invoice" [--json]     # name or text, any case and accents; --json gives the matching lines
@@ -36,12 +36,12 @@ merum-cli rename 2 "Shopping"   ·   merum-cli pin 2   ·   merum-cli unpin 2
 merum-cli move 3 1                      # manual sort only
 merum-cli delete 4                      # for good: there is no Trash
 merum-cli undo   ·   merum-cli redo     # the app's one history (prints «Undo Delete Note»…)
-merum-cli save 1 ~/Desktop              # «name.txt»; without a folder, Settings > Save To
+merum-cli save 1 ~/Desktop              # «name.txt» («name 2.txt» when taken), prints its path; without a folder, Settings > Save To
 ```
 
 ## Window and settings
 
-`show`, `hide`, `toggle`, `open NOTE`; each setting prints its value without an argument and sets it with one: `sidebar on|off`, `shortcut opt+cmd+m`, `keep-on-top on|off`, `save-to ask|FOLDER`, `spelling on|off`, `grammar on|off`, `sort edited newest` (manual, edited, created, title; newest, oldest, ascending, descending), `text-size 125`; `login on|off`, `start`, `stop`, `update`. `status --json` prints all of it, the notes count and whether iCloud has every change (`synced`).
+`show`, `hide`, `toggle`, `open NOTE`; each setting prints its value without an argument and sets it with one: `sidebar on|off`, `shortcut opt+cmd+m`, `keep-on-top on|off`, `save-to ask|FOLDER`, `spelling on|off`, `grammar on|off`, `sort edited newest` (manual, edited, created, title; newest, oldest, ascending, descending), `text-size 125`; `login on|off`, `start`, `stop`, `update`. `status --json` prints all of it, the notes count and, while Merum runs, whether iCloud has every change (`synced`). A shortcut needs ⌘, ⌥ or ⌃ (⌘ alone also ⇧, ⌥ or ⌃), unless it is a function key.
 
 ## Rules
 
