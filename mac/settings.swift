@@ -100,10 +100,14 @@ final class AppIconView: NSImageView {
         quit.frame.origin = NSPoint(x: W - M - quit.frame.width, y: 16)
         v.addSubview(quit)
 
+        // The words beside a control are a label of their own, so each control is told its name for VoiceOver and Voice
+        // Control (App Store accessibility labels, 2026-12-17: the switches read as a nameless «switch»).
         label("Open at Login", 59)
+        login.setAccessibilityLabel("Open at Login")
         toggle(login, 58, #selector(loginChanged))
 
         label("Save To", 92)
+        saveTo.setAccessibilityLabel("Save To")
         saveTo.controlSize = .regular
         saveTo.frame = NSRect(x: W - M - 160, y: 88, width: 160, height: 26)
         saveTo.target = self; saveTo.action = #selector(saveToChanged)
@@ -111,6 +115,7 @@ final class AppIconView: NSImageView {
         v.addSubview(saveTo)
 
         label("Keep on Top", 127)
+        keepOnTop.setAccessibilityLabel("Keep on Top")
         toggle(keepOnTop, 126, #selector(keepOnTopChanged))
 
         status.font = .systemFont(ofSize: 11)
@@ -120,6 +125,7 @@ final class AppIconView: NSImageView {
         v.addSubview(status)
 
         label("Shortcut", 173)
+        recorder.setAccessibilityLabel("Shortcut")
         recorder.frame = NSRect(x: W - M - 160, y: 168, width: 160, height: 28)
         recorder.status = status
         recorder.onBegin = { [weak self] in self?.app?.hotKey.unregister() }

@@ -578,7 +578,9 @@ final class NoteCell: NSTableCellView {
         let on = backgroundStyle == .emphasized
         textField?.textColor = on ? .alternateSelectedControlTextColor : .labelColor
         date.textColor = on ? .alternateSelectedControlTextColor : .labelColor
-        preview.textColor = on ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.75) : .secondaryLabelColor
+        // Notes' paler line on the accent is 3.7:1 in light; with Increase Contrast on it is as white as the name (5.4:1).
+        let plain = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        preview.textColor = on ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(plain ? 1 : 0.75) : .secondaryLabelColor
     }
 
     /// The beginning of the text on one line: at most 300 characters read, line breaks and runs of spaces as one.

@@ -28,6 +28,7 @@ struct RootView: View {
 
 struct ListScreen: View {
     @Environment(Model.self) private var model
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var renaming: UUID?
     @State private var scrollY: CGFloat = 0
     @State private var newName = ""
@@ -81,7 +82,7 @@ struct ListScreen: View {
             Text(row.title).font(.headline).lineLimit(1).foregroundStyle(open ? Color.white : Color.primary)
             Text(NoteDate.text(row.modified) + "  " + (row.preview.isEmpty ? "No additional text" : row.preview))
                 .font(.subheadline)
-                .foregroundStyle(open ? Color.white.opacity(0.85) : Color(uiColor: .secondaryLabel))   // not the button's tint
+                .foregroundStyle(open ? Color.white.opacity(contrast == .increased ? 1 : 0.85) : Color(uiColor: .secondaryLabel))   // not the button's tint
                 .lineLimit(1)
         }
         .padding(.vertical, 2)

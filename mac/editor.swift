@@ -36,6 +36,7 @@ import AppKit
         text.autoresizingMask = .width
         // Plain text, nothing that reacts: no formatting, links, data detectors or attachments (AGENTS.md).
         text.isRichText = false
+        text.setAccessibilityLabel("Note")
         text.importsGraphics = false
         text.allowsImageEditing = false
         text.usesFontPanel = false
