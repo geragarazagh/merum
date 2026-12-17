@@ -228,7 +228,7 @@ struct ListScreen: View {
         }
     }
 
-    private var selectedTitle: String { "\(model.selection.count) selected" }   // Notes' own words: «%@ selected»
+    private var selectedTitle: String { "\(model.picked.count) selected" }   // Notes' own words: «%@ selected»
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         if model.selecting { selectToolbar } else { listToolbar }
@@ -257,8 +257,8 @@ struct ListScreen: View {
 
     @ToolbarContentBuilder private var selectToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            if model.selection.count == model.rows.count {
-                Button("Deselect All") { model.selection = [] }
+            if model.picked.count == model.shownRows.count {
+                Button("Deselect All") { model.deselectAll() }
             } else {
                 Button("Select All") { model.selectAll() }
             }
@@ -269,23 +269,23 @@ struct ListScreen: View {
         // With nothing ticked the bar acts on every note, as Notes' Delete All (his word: everything deleted or copied
         // without selecting each).
         ToolbarItem(placement: .bottomBar) {
-            Button(model.selection.isEmpty ? "Copy All" : "Copy") {
-                model.copy(model.selection.isEmpty ? Set(model.rows.map(\.id)) : model.selection)
+            Button(model.picked.isEmpty ? "Copy All" : "Copy") {
+                model.copy(model.picked.isEmpty ? model.shownIDs : model.picked)
                 model.selecting = false
             }
         }
         ToolbarSpacer(placement: .bottomBar)
         ToolbarItem(placement: .bottomBar) {
-            Button(model.allPinned(model.selection) ? "Unpin" : "Pin") {
-                model.togglePin(model.selection)
+            Button(model.allPinned(model.picked) ? "Unpin" : "Pin") {
+                model.togglePin(model.picked)
                 model.selecting = false
             }
-            .disabled(model.selection.isEmpty)
+            .disabled(model.picked.isEmpty)
         }
         ToolbarSpacer(placement: .bottomBar)
         ToolbarItem(placement: .bottomBar) {
-            Button(model.selection.isEmpty ? "Delete All" : "Delete", role: .destructive) {
-                model.delete(model.selection.isEmpty ? Set(model.rows.map(\.id)) : model.selection)
+            Button(model.picked.isEmpty ? "Delete All" : "Delete", role: .destructive) {
+                model.delete(model.picked.isEmpty ? model.shownIDs : model.picked)
                 if model.rows.isEmpty { model.selecting = false }
             }
         }

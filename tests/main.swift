@@ -1000,6 +1000,34 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         eq(a.errors.filter { $0 != .notAuthenticated } + b.errors.filter { $0 != .notAuthenticated }, [])
     }
 
+    await agroup("Sync: an account not known at launch (no network) is asked again, with no account change announced") {
+        let server = FakeServer()
+        let a = Device(server), b = Device(server)
+        let n = a.lib.newNote()
+        a.db.accountState = .unavailable
+        edit(a.lib, n, NSRange(location: 0, length: 0), "written offline")
+        await a.run()
+        eq(server.records.count, 0)
+        a.db.accountState = .available(userID: "user-1")
+        await a.run(); await settle([b])
+        eq(b.lib.notes.first?.text, "written offline")
+        // No account at all still waits for one to be announced.
+        a.db.accountState = .none
+        edit(a.lib, n, NSRange(location: 0, length: 0), "x "); await a.run()
+        a.db.accountState = .available(userID: "user-1"); await a.run()
+        eq(server.records[n.id]?.text, "written offline")
+        NotificationCenter.default.post(name: .CKAccountChanged, object: nil)
+        await settle([a, b])
+        eq(b.lib.notes.first?.text, "x written offline")
+        // By its own timer: the first retry comes 5 s after the failure.
+        a.db.accountState = .unavailable; a.sync.autorun = true
+        edit(a.lib, n, NSRange(location: 0, length: 0), "y "); await a.run()
+        a.db.accountState = .available(userID: "user-1")
+        for _ in 0..<80 where server.records[n.id]?.text != "y x written offline" { try? await Task.sleep(nanoseconds: 100_000_000) }
+        eq(server.records[n.id]?.text, "y x written offline", "the retry came by itself")
+        a.sync.autorun = false
+    }
+
     await agroup("Sync: a big merge runs off the main thread; typing during it is kept") {
         let server = FakeServer()
         let a = Device(server), b = Device(server)

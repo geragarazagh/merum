@@ -435,7 +435,12 @@ struct Row: Identifiable, Hashable {
     func setSort(_ s: Library.Sort) { library.sort = s }
     func setAscending(_ a: Bool) { library.ascending = a }
 
-    func selectAll() { selection = Set(rows.map(\.id)) }
+    // Select Notes acts on what the list shows: under a search, the notes it found. The rest stay out of sight, so
+    // nothing may happen to them, ticked before the search or not.
+    var shownIDs: Set<UUID> { Set(shownRows.map(\.id)) }
+    var picked: Set<UUID> { found == nil ? selection : selection.intersection(shownIDs) }
+    func selectAll() { selection.formUnion(shownIDs) }
+    func deselectAll() { selection.subtract(shownIDs) }
 
     // MARK: changes from the library
 

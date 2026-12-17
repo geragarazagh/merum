@@ -359,8 +359,12 @@ enum PushOutcome: Equatable {
         case .available(let id):
             if let userID, userID != id { startOver() }
             userID = id
-        case .none, .unavailable:
+        case .none:
             paused = true
+            throw CloudError.notAuthenticated
+        case .unavailable:
+            // Not known yet (a launch with no network, iCloud down for a moment): no account change is announced when it
+            // comes back, so it is asked again (handle). Paused here, sync stood still until a restart.
             throw CloudError.notAuthenticated
         }
         if !zoneReady { try await db.ensureZone(); zoneReady = true }
@@ -393,7 +397,9 @@ enum PushOutcome: Equatable {
         case .zoneNotFound:
             startOver(); schedule(after: 0)
         case .notAuthenticated:
-            break   // CKAccountChanged starts it again
+            guard !paused else { break }   // no account: CKAccountChanged starts it again
+            backoff = min(max(backoff * 2, 5), 300)
+            schedule(after: backoff)
         case .retryAfter(let s):
             schedule(after: max(s, 1))
         case .quotaExceeded:
@@ -751,7 +757,7 @@ final class CloudKitDatabase: CloudDatabase, @unchecked Sendable {
         case .available:
             guard let id = try? await container.userRecordID() else { return .unavailable }
             return .available(userID: id.recordName)
-        case .noAccount: return .none
+        case .noAccount, .restricted: return .none
         default: return .unavailable
         }
     }
