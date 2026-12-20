@@ -25,8 +25,11 @@ import UIKit
                                                           object: nil, queue: nil) { n in
             let field = n.object as? UITextField
             MainActor.assumeIsolated {
-                // Another delegate set by UIKit or SwiftUI is left alone.
-                if let field, field.pasteDelegate == nil { field.pasteDelegate = shared }
+                if let field {
+                    field.writingToolsBehavior = .none
+                    // Another delegate set by UIKit or SwiftUI is left alone.
+                    if field.pasteDelegate == nil { field.pasteDelegate = shared }
+                }
             }
         }
     }

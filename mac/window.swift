@@ -567,8 +567,11 @@ final class FieldEditor: NSTextView {
         // TextKit 1, as the notes' views are (editor.swift).
         let f = FieldEditor(usingTextLayoutManager: false)
         f.isFieldEditor = true
+        if #available(macOS 15.0, *) { f.writingToolsBehavior = .none }
         return f
     }
+
+    override func menu(for event: NSEvent) -> NSMenu? { EditorController.plainContextMenu(for: self) }
 
     override func paste(_ sender: Any?) { _ = insertPlain(from: Clipboard.board) }
     override func pasteAsPlainText(_ sender: Any?) { paste(sender) }

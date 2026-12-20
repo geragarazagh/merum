@@ -790,12 +790,13 @@ final class EditorDock: UIView {
     private static let plainActions: Set<Selector> = [
         #selector(UIResponderStandardEditActions.cut(_:)), #selector(UIResponderStandardEditActions.copy(_:)),
         #selector(UIResponderStandardEditActions.paste(_:)), #selector(UIResponderStandardEditActions.select(_:)),
-        #selector(UIResponderStandardEditActions.selectAll(_:))]
+        #selector(UIResponderStandardEditActions.selectAll(_:)), #selector(UIResponderStandardEditActions.delete(_:))]
 
     static func plainEdit(_ elements: [UIMenuElement]) -> [UIMenuElement] {
         elements.flatMap { e -> [UIMenuElement] in
             if let c = e as? UICommand { return plainActions.contains(c.action) ? [c] : [] }
             if let m = e as? UIMenu {
+                if m.identifier == .replace { return [m] }
                 let kept = plainEdit(m.children)
                 return kept.isEmpty ? [] : [m.replacingChildren(kept)]
             }

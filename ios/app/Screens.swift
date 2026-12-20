@@ -67,6 +67,7 @@ struct ListScreen: View {
         .toolbar { toolbar }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
+                .writingToolsBehavior(.disabled)
             Button("Cancel", role: .cancel) { renaming = nil }
             Button("Rename") {
                 if let id = renaming, let n = model.library.note(id: id) { model.library.rename(n, to: newName) }
