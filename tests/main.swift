@@ -1882,6 +1882,35 @@ let allBreaks = "LF\nCRLF\r\nCR\rLS\u{2028}PS\u{2029}NEL\u{85}VT\u{0B}FF\u{0C}en
     }
 }
 
+// MARK: what a search shows
+
+@MainActor func testFound() {
+    group("Found: the first match, any case and accents, and a row's worth of text around it") {
+        func row(_ q: String, _ s: String) -> String? {
+            let t = s as NSString
+            return Found.first(q, in: t).map { Found.line(at: $0, in: t) }
+        }
+        eq(row("absent", "some text"), nil)
+        eq(row("some", "some text"), "some text", "at the very start")
+        eq(row("TÉXT", "Some  text,\n\tand more"), "Some text, and more", "near its start the line is whole, then goes on folded")
+        eq(row("rate", "Bank:\nour rate is 41.5"), "our rate is 41.5", "the match's own line, not the note's first")
+        eq(row("dentist", "call the plumber, then the dentist about Friday"), "…then the dentist about Friday", "far in: a word or two before")
+        eq(row("dentist", "0123456789\n01234567890123dentist"), "01234567890123dentist", "a line that begins exactly at the reach is not cut")
+        eq(row("dentist", "0123456789 01234567890123dentist"), "…01234567890123dentist")
+        eq(row("zebra", "https://example.com/a/very/long/path/zebra.html"), "…ery/long/path/zebra.html", "inside one long word")
+        eq(row("x", String(repeating: "👍🏽", count: 9) + "x"), "…" + String(repeating: "👍🏽", count: 4) + "x", "no character is cut in half")
+        eq(row("ночь", "Добрый день\nДобрая ночь"), "Добрая ночь")
+        let long = String(repeating: "a", count: 3_000_000) + "needle" + String(repeating: "b", count: 3_000_000)
+        eq(row("needle", long)?.count, 1 + Found.lead + 6 + Found.tail, "one line of millions: only a row's worth is read")
+        var g = SystemRandomNumberGenerator()
+        let pool = Array("ab ё👍🏽\n\r\te\u{301}x")
+        for _ in 0..<2000 {
+            let s = String((0..<Int.random(in: 1...60, using: &g)).map { _ in pool.randomElement(using: &g)! })
+            if let r = row("x", s) { check(r.contains("x") && !r.contains("\n") && !r.contains("\u{FFFD}"), s.debugDescription) }
+        }
+    }
+}
+
 // MARK: Facts and a paste that waits
 
 /// The counter as it stood in mac/facts.swift before it moved here, to prove the shared one counts the same.
@@ -2160,6 +2189,7 @@ func oldFacts(_ s: String) -> (Int, Int, Int) {
         await testPaste()
         await testBigPictures()
         await testLineBreaks()
+        testFound()
         await testFacts()
     }
     print(failures == 0 ? "All \(checks) checks passed." : "\(failures) of \(checks) checks failed.")

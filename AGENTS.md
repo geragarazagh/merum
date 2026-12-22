@@ -193,6 +193,10 @@ Keep both objects alive (the library holds them weakly).
   cancelled (cancel the previous count on each edit; 10 M characters: ~0.5 s off the main thread, given up within
   ~20 ms). `line` «24 characters · 4 words · ≈ 7 tokens» (Copia's line, lowercase), `lines` capitalised
   («1,234 Characters», …: the iPhone's bar is `lines.joined(separator: " · ")`).
+- `Found` (shared/found.swift, the one copy): `Found.first(query, in: text)` is the search's one rule (any case, any
+  accents); `Found.line(at:in:)` a row's worth of the text around a found place. Both lists show it in place of the
+  note's beginning while a search is typed (a note found by its name alone keeps its beginning), and a note opened from
+  the search opens at that place: selected on the Mac, the caret right after it on the iPhone and iPad (`Editors.open`).
 - `Direction` (shared/direction.swift, the one copy): each paragraph's base writing direction by UBA P2/P3 (its first
   strong letter, isolates skipped; none: left to right), set as an explicit paragraph style, so a paragraph that begins
   in Hebrew or Arabic sits at the right edge on both platforms (TextKit 1 left it at the left). Both editors call

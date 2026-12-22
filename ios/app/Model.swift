@@ -63,6 +63,8 @@ struct Row: Identifiable, Hashable {
     /// The list's search: names and texts that contain it (case and diacritics ignored).
     var query = "" { didSet { if query != oldValue { search() } } }
     private(set) var found: Set<UUID>?
+    /// The text around a found note's first match, for its row (none when only the name matches).
+    private var foundLines: [UUID: String] = [:]
     /// Note List Search (⌃⌘F, the iPad's menu bar): each request puts the keys in the list's search field (ListSearch).
     private(set) var searchRequests = 0
     func searchList() { searchRequests += 1 }
@@ -178,26 +180,32 @@ struct Row: Identifiable, Hashable {
     private func search() {
         searchTask?.cancel()
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { found = nil; return }
+        guard !q.isEmpty else { found = nil; foundLines = [:]; return }
         let items = library.notes.map { ($0.id, $0.title, $0.textSnapshot) }
         searchTask = Task { [weak self] in
-            let hits = await Task.detached(priority: .userInitiated) { () -> Set<UUID> in
-                var out = Set<UUID>()
+            let (hits, lines) = await Task.detached(priority: .userInitiated) { () -> (Set<UUID>, [UUID: String]) in
+                var out = Set<UUID>(), lines: [UUID: String] = [:]
                 for (id, title, text) in items {
                     if Task.isCancelled { break }
-                    let opts: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-                    if title.range(of: q, options: opts) != nil || text.range(of: q, options: opts).location != NSNotFound {
-                        out.insert(id)
-                    }
+                    if let r = Found.first(q, in: text) { out.insert(id); lines[id] = Found.line(at: r, in: text) }
+                    else if Found.first(q, in: title as NSString) != nil { out.insert(id) }
                 }
-                return out
+                return (out, lines)
             }.value
             guard !Task.isCancelled, let self else { return }
+            self.foundLines = lines
             self.found = hits
         }
     }
 
-    var shownRows: [Row] { found.map { f in rows.filter { f.contains($0.id) } } ?? rows }
+    /// The list's rows; while a search is typed only those it found, each with the text around its first match.
+    var shownRows: [Row] {
+        guard let found else { return rows }
+        return rows.filter { found.contains($0.id) }.map { row in
+            guard let line = foundLines[row.id] else { return row }
+            return Row(id: row.id, title: row.title, pinned: row.pinned, modified: row.modified, preview: line)
+        }
+    }
 
     /// Delete from the editor's menu: the note goes, the list comes back (Notes on iPhone).
     func deleteOpen() {
@@ -393,6 +401,7 @@ struct Row: Identifiable, Hashable {
     func open(_ id: UUID) {
         guard let n = library.note(id: id) else { return }
         show(n)
+        showFound(in: n)
         noteChosen?()
     }
 
@@ -401,6 +410,15 @@ struct Row: Identifiable, Hashable {
     func browse(_ id: UUID) {
         guard let n = library.note(id: id), n !== open else { return }
         show(n, focus: false)
+        showFound(in: n)
+    }
+
+    /// A note opened from a search opens at the first place that holds the text, not at its end: as on the Mac, which
+    /// selects it there. Here the caret stands right after it, so the first word typed or dictated replaces nothing.
+    private func showFound(in n: Note) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, let r = Found.first(q, in: n.storage.mutableString) else { return }
+        editors.open(n, at: NSMaxRange(r))
     }
 
     func notes(_ ids: Set<UUID>) -> [Note] { library.notes.filter { ids.contains($0.id) } }

@@ -645,6 +645,18 @@ final class EditorDock: UIView {
         tv.setNeedsLayout()
     }
 
+    /// A note opened from the list's search: the caret at a place in the text, its line kept in view through the push and
+    /// the keyboard, as openAtEnd keeps the end, until the person scrolls, moves the caret or types.
+    func open(_ note: Note, at place: Int) {
+        let tv = view(for: note)
+        editing = true
+        tv.selectedRange = NSRange(location: min(place, note.storage.length), length: 0)
+        editing = false
+        tv.endPending = false
+        tv.caretPending = true
+        tv.setNeedsLayout()
+    }
+
     func endEditing() { container.shown?.resignFirstResponder() }
 
     /// The Undo button and its Redo: through the shown view's manager, so the keyboard hears of the change.
@@ -1150,7 +1162,7 @@ final class NoteTextView: UITextView {
     /// A note just opened keeps its end in view (Editors.openAtEnd) through the push, the safe area arriving and the
     /// keyboard, until the person scrolls, moves the caret or types.
     var endPending = false
-    /// The caret's line kept in view after a turn (restoreAnchor), until the person scrolls, moves the caret or types.
+    /// The caret's line kept in view after a turn (restoreAnchor) or in a note opened from a search (Editors.open), until the person scrolls, moves the caret or types.
     var caretPending = false
     /// The layout refines its estimate of the lines not yet laid out: what is kept in view is put back.
     override var contentSize: CGSize {

@@ -70,13 +70,14 @@ extension NSPasteboard.PasteboardType {
     /// The rows: every note in the library's sort, or while a search is typed only those whose name or text holds it.
     var notes: [Note] {
         guard let found = matches else { return library.notes }
-        return library.notes.filter { found.contains($0.id) }
+        return library.notes.filter { found[$0.id] != nil }
     }
 
     // MARK: search (the toolbar's search field, Edit > Find > Note List Search…)
 
-    /// nil: no search. The ids of the notes that match, found on another thread.
-    private var matches: Set<UUID>?
+    /// nil: no search. The notes that match, found on another thread, each with the text around its first match for its
+    /// row (empty when only the name matches: the row then shows the note's beginning, as always).
+    private var matches: [UUID: String]?
     private(set) var query = ""
     private var generation = 0
     private static let searchQueue = DispatchQueue(label: "merum.search", qos: .userInitiated)
@@ -89,13 +90,13 @@ extension NSPasteboard.PasteboardType {
         let gen = generation
         guard !query.isEmpty else { matches = nil; reload(); return }
         let needle = query
-        let opts: NSString.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
         // Immutable copies (NSString snapshots), read only on the search queue.
         nonisolated(unsafe) let items = library.notes.map { ($0.id, $0.title, $0.textSnapshot) }
         Self.searchQueue.async { [weak self] in
-            var found = Set<UUID>()
+            var found: [UUID: String] = [:]
             for (id, title, text) in items {
-                if title.range(of: needle, options: opts) != nil || text.range(of: needle, options: opts).location != NSNotFound { found.insert(id) }
+                if let r = Found.first(needle, in: text) { found[id] = Found.line(at: r, in: text) }
+                else if Found.first(needle, in: title as NSString) != nil { found[id] = "" }
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -109,9 +110,7 @@ extension NSPasteboard.PasteboardType {
 
     /// After a note was opened from a search: its first match selected and shown, as Notes shows what was searched.
     func revealMatch(in t: NSTextView) {
-        guard !query.isEmpty else { return }
-        let r = (t.string as NSString).range(of: query, options: [.caseInsensitive, .diacriticInsensitive])
-        guard r.location != NSNotFound else { return }
+        guard !query.isEmpty, let r = Found.first(query, in: t.string as NSString) else { return }
         t.setSelectedRange(r)
         t.scrollRangeToVisible(r)
         t.showFindIndicator(for: r)
@@ -174,7 +173,7 @@ extension NSPasteboard.PasteboardType {
             c.textField?.delegate = self
             return c
         }()
-        cell.show(n)
+        cell.show(n, found: matches?[n.id])
         return cell
     }
 
@@ -256,7 +255,7 @@ extension NSPasteboard.PasteboardType {
     /// One note's row again: name, date edited, the beginning of the text (renamed, typed in, changed elsewhere).
     func reloadTitle(of note: Note) {
         guard let row = row(of: note.id), renaming?.note !== note else { return }
-        (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NoteCell)?.show(note)
+        (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NoteCell)?.show(note, found: matches?[note.id])
     }
 
     var openRow: Int? { openID.flatMap { row(of: $0) } }
@@ -565,11 +564,12 @@ final class NoteCell: NSTableCellView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ n: Note) {
+    /// `found`: while a search is typed, the text around its first match instead of the note's beginning.
+    func show(_ n: Note, found: String? = nil) {
         textField?.stringValue = MainWindow.shown(n.title)
         textField?.isEditable = false
         date.stringValue = Self.dateText(n.modified)
-        preview.stringValue = Self.previewText(n)
+        preview.stringValue = found.flatMap { $0.isEmpty ? nil : $0 } ?? Self.previewText(n)
     }
 
     /// On the accent colour of a selected row in a focused list the lines go white, as the system's own rows do.
