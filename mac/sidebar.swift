@@ -623,6 +623,7 @@ final class NoteCell: NSTableCellView {
             f.maximumNumberOfLines = 1
             addSubview(f)
         }
+        title.allowsExpansionToolTips = true   // a name cut by the width shows whole under the pointer, as in Finder
         date.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         preview.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         date.setContentCompressionResistancePriority(.required, for: .horizontal)

@@ -232,7 +232,11 @@ final class AppIconView: NSImageView {
     @objc private func loginChanged() {
         do {
             if login.state == .on {
-                if loginItem.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() } else { try loginItem.register() }
+                if loginItem.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() } else {
+                    try loginItem.register()
+                    // macOS may want its own switch turned on first: shown at once, not after a second click.
+                    if loginItem.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+                }
             } else {
                 try loginItem.unregister()
             }
