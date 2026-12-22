@@ -53,7 +53,7 @@ import Carbon.HIToolbox
             return x.isEqual(y)
         }
         guard CommandLine.arguments.contains("--data"), app.sync?.started != true,
-              !(app.library.store.map { same($0.dir, Store.defaultDirectory) } ?? false) else {
+              !(app.library.store.map { same($0.dir, Store.defaultDirectory) || same($0.dir, Store.personsDirectory) } ?? false) else {
             FileHandle.standardError.write(Data("Trials run only on a --data folder that does not sync.\n".utf8))
             exit(2)
         }

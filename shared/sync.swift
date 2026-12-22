@@ -806,6 +806,7 @@ struct Fields: OptionSet {
                     } else if let t = s.text {
                         // Edited while it travelled: what went is now the base, the rest goes next.
                         bases[id] = t; library.store?.baseChanged(id)
+                        if let k = typing[id] { typing[id] = (Date(), k.last) }   // the longest wait begins anew
                     }
                 case .conflict(let server):
                     progress = true

@@ -70,7 +70,11 @@ import UIKit
     /// write one list, and the last to write would win.
     nonisolated static var defaultDirectory: URL {
         let test = Bundle.main.bundleIdentifier?.hasSuffix(".test") == true
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(test ? "Merum Test" : "Merum")
+        return test ? personsDirectory.deletingLastPathComponent().appendingPathComponent("Merum Test") : personsDirectory
+    }
+    /// The person's own notes, whatever build asks.
+    nonisolated static var personsDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Merum")
     }
 
     init(dir: URL = Store.defaultDirectory) {
@@ -192,7 +196,8 @@ import UIKit
                 }
                 for (id, s) in job.texts { try put(Store.utf8(s), text(notesDir, id)) }
                 if let m = job.meta { try put(m, metaURL) }
-                for id in job.removals { try? fm.removeItem(at: text(notesDir, id)) }
+                // Only once the list says they are going: a listed note with no file would come back empty.
+                for id in job.meta == nil ? [] : job.removals { try? fm.removeItem(at: text(notesDir, id)) }
                 if let s = job.sync {
                     guard !failures.any else { throw CocoaError(.fileWriteUnknown) }
                     try put(s, syncURL)
