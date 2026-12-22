@@ -1009,7 +1009,7 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         let ranges = changes.compactMap { if case .text(_, let r, let d) = $0 { return (r, d) } else { return nil } }
         eq(ranges.count, 1); eq(ranges.first?.0, NSRange(location: 14, length: 2)); eq(ranges.first?.1, 2)
         a.lib.history.undoManager.undo()
-        eq(a.lib.notes.count, 0, "A's typing left the history: the undo removes the note, not B's text")
+        eq(a.lib.notes.map(\.text), ["line one\nline 2 two\nline three\n"], "neither A's typing nor the note's making can be undone over B's text")
     }
 
     await agroup("Sync: concurrent edits merge three ways, offline edits catch up") {

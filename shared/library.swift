@@ -289,6 +289,7 @@ import UIKit
         }
         if let modified { note.modified = modified }
         history.dropText(of: note)
+        if note.length > 0 { history.othersWrote(in: note) }
         store?.noteChanged(note.id)
         if sort == .edited { resortIfNeeded() }
         post(.text(note, range: NSRange(location: r.range.location, length: (r.string as NSString).length),

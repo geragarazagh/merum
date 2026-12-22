@@ -217,6 +217,8 @@ import UIKit
     private final class NoteTarget {}
     private var targets: [UUID: TextTarget] = [:]
     private var noteTargets: [UUID: NoteTarget] = [:]
+    /// The step that made a note, apart from its other steps (othersWrote).
+    private var createTargets: [UUID: NoteTarget] = [:]
 
     /// Whether the undo group being filled already carries a whole-note step. Such a group is named after that step:
     /// its text steps can be dropped later (another device), its whole-note step cannot, so the menu stays true. A new
@@ -302,6 +304,13 @@ import UIKit
     /// Its text steps stay: undoing one brings the note back.
     func dropped(_ note: Note) {
         if let t = noteTargets[note.id] { remove(t) }
+        if let t = createTargets[note.id] { remove(t) }
+    }
+
+    /// Another device wrote into the note: undoing its creation here would delete that writing, on every device. The step
+    /// goes; its name, pin and place can still be undone.
+    func othersWrote(in note: Note) {
+        if let t = createTargets[note.id] { remove(t) }
     }
 
     /// The note was deleted on another device: every step of its own goes.
@@ -357,7 +366,11 @@ import UIKit
 
     func registerCreated(_ notes: [Note]) {
         open = nil
-        registerWhole(notes, "New Note") { $0.undoCreate(notes) }
+        guard notes.count == 1 else { registerWhole(notes, "New Note") { $0.undoCreate(notes) }; return }
+        let t = createTargets[notes[0].id] ?? NoteTarget()
+        createTargets[notes[0].id] = t
+        add(target: t) { [weak self] in self?.undoCreate(notes) }
+        name("New Note", wholeNote: true)
     }
 
     private func undoCreate(_ notes: [Note]) {
