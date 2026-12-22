@@ -198,24 +198,17 @@ struct Row: Identifiable, Hashable {
 
     private func search() {
         searchTask?.cancel()
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { found = nil; foundLines = [:]; return }
+        let wanted = Search(query)
+        guard !wanted.isEmpty else { found = nil; foundLines = [:]; return }
         let items = library.notes.map { ($0.id, $0.title, $0.textSnapshot) }
         searchTask = Task { [weak self] in
             let (hits, lines) = await Task.detached(priority: .userInitiated) { () -> (Set<UUID>, [UUID: String]) in
-                var out = Set<UUID>(), lines: [UUID: String] = [:]
-                for (id, title, text) in items {
-                    if Task.isCancelled { break }
-                    if let r = Found.first(q, in: text) { out.insert(id); lines[id] = Found.line(at: r, in: text) }
-                    else if Found.first(q, in: title as NSString) != nil { out.insert(id) }
+                let hits = wanted.find(in: items, cancelled: { Task.isCancelled })
+                var lines: [UUID: String] = [:]
+                for (id, title, text) in items where hits.contains(id) && !Task.isCancelled {
+                    if let r = wanted.place(title: title, text: text) { lines[id] = Found.line(at: r, in: text) }
                 }
-                return (out, lines)
-        let wanted = Search(query)
-        guard !wanted.isEmpty else { found = nil; return }
-        let items = library.notes.map { ($0.id, $0.title, $0.textSnapshot) }
-        searchTask = Task { [weak self] in
-            let hits = await Task.detached(priority: .userInitiated) {
-                wanted.find(in: items, cancelled: { Task.isCancelled })
+                return (hits, lines)
             }.value
             guard !Task.isCancelled, let self else { return }
             self.foundLines = lines
@@ -441,8 +434,7 @@ struct Row: Identifiable, Hashable {
     /// A note opened from a search opens at the first place that holds the text, not at its end: as on the Mac, which
     /// selects it there. Here the caret stands right after it, so the first word typed or dictated replaces nothing.
     private func showFound(in n: Note) {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty, let r = Found.first(q, in: n.storage.mutableString) else { return }
+        guard let r = Search(query).place(title: n.title, text: n.storage.mutableString) else { return }
         editors.open(n, at: NSMaxRange(r))
     }
 

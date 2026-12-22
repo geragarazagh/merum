@@ -88,24 +88,16 @@ extension NSPasteboard.PasteboardType {
         query = q.trimmingCharacters(in: .whitespacesAndNewlines)
         generation += 1
         let gen = generation
-        guard !query.isEmpty else { matches = nil; reload(); return }
-        let needle = query
-        // Immutable copies (NSString snapshots), read only on the search queue.
-        nonisolated(unsafe) let items = library.notes.map { ($0.id, $0.title, $0.textSnapshot) }
-        Self.searchQueue.async { [weak self] in
-            var found: [UUID: String] = [:]
-            for (id, title, text) in items {
-                if let r = Found.first(needle, in: text) { found[id] = Found.line(at: r, in: text) }
-                else if Found.first(needle, in: title as NSString) != nil { found[id] = "" }
-            }
-            }
-
         let wanted = Search(query)
         guard !wanted.isEmpty else { matches = nil; reload(); return }
         // Immutable copies (NSString snapshots), read only on the search queue.
         nonisolated(unsafe) let items = library.notes.map { ($0.id, $0.title, $0.textSnapshot) }
         Self.searchQueue.async { [weak self] in
-            let found = wanted.find(in: items)
+            let ids = wanted.find(in: items)
+            var found: [UUID: String] = [:]
+            for (id, title, text) in items where ids.contains(id) {
+                found[id] = wanted.place(title: title, text: text).map { Found.line(at: $0, in: text) } ?? ""
+            }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, gen == self.generation else { return }
@@ -118,7 +110,6 @@ extension NSPasteboard.PasteboardType {
 
     /// After a note was opened from a search: its first match selected and shown, as Notes shows what was searched.
     func revealMatch(in t: NSTextView) {
-        guard !query.isEmpty, let r = Found.first(query, in: t.string as NSString) else { return }
         guard !query.isEmpty, let title = library.notes.first(where: { $0.id == openID })?.title,
               let r = Search(query).place(title: title, text: t.string as NSString) else { return }
         t.setSelectedRange(r)

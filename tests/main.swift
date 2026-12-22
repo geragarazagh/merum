@@ -1916,6 +1916,9 @@ let allBreaks = "LF\nCRLF\r\nCR\rLS\u{2028}PS\u{2029}NEL\u{85}VT\u{0B}FF\u{0C}en
             let s = String((0..<Int.random(in: 1...60, using: &g)).map { _ in pool.randomElement(using: &g)! })
             if let r = row("x", s) { check(r.contains("x") && !r.contains("\n") && !r.contains("\u{FFFD}"), s.debugDescription) }
         }
+    }
+}
+
 // MARK: the search
 
 @MainActor func testSearch() {
