@@ -139,6 +139,8 @@ struct Row: Identifiable, Hashable {
             })
         }
         observers.append(nc.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: nil, queue: nil) { [weak self] n in
+            // Every text storage of the process, the system's own too: one edited on another thread is none of ours.
+            guard Thread.isMainThread else { return }
             let st = n.object as? NSTextStorage
             MainActor.assumeIsolated {
                 if let self, st != nil, st === self.current?.storage { self.count(after: 0.3); self.freshenOpenRow() }
