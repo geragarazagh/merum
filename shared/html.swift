@@ -62,7 +62,15 @@ enum HTMLText {
             if !word.isEmpty { emit(word) }
         }
         while i < s.count {
-            if s[i] == "<" {
+            // Inside a script or a style only its own closing tag is markup: a «<» or a quote in the code is code.
+            if let k = skip, k == "script" || k == "style" {
+                let end = Array("</\(k)".unicodeScalars)
+                while i < s.count, !(s[i] == "<" && i + end.count <= s.count && zip(s[i..<(i + end.count)], end).allSatisfy { $0.0.properties.lowercaseMapping == $0.1.properties.lowercaseMapping }) { i += 1 }
+                while i < s.count, s[i] != ">" { i += 1 }
+                i += 1; skip = nil; continue
+            }
+            // A tag begins with a letter, «/», «!» or «?»; any other «<» is a less-than sign («a < b»).
+            if s[i] == "<", i + 1 < s.count, s[i + 1] == "/" || s[i + 1] == "!" || s[i + 1] == "?" || s[i + 1].properties.isAlphabetic {
                 // A comment.
                 if i + 3 < s.count, s[i + 1] == "!", s[i + 2] == "-", s[i + 3] == "-" {
                     var j = i + 4
@@ -74,7 +82,12 @@ enum HTMLText {
                 var quote: Unicode.Scalar?
                 while j < s.count {
                     if let q = quote { if s[j] == q { quote = nil } }
-                    else if s[j] == "\"" || s[j] == "'" { quote = s[j] }
+                    // A quote opens a value only right after «=»: title=it's holds one inside.
+                    else if s[j] == "\"" || s[j] == "'" {
+                        var b = j - 1
+                        while b > i, s[b].properties.isWhitespace { b -= 1 }
+                        if s[b] == "=" { quote = s[j] }
+                    }
                     else if s[j] == ">" { break }
                     j += 1
                 }
@@ -83,8 +96,10 @@ enum HTMLText {
                 let closing = inner.hasPrefix("/")
                 let name = inner.drop { $0 == "/" }.prefix { $0.isLetter || $0.isNumber }.lowercased()
                 if let k = skip {
-                    if closing && name == k { skip = nil }
-                    continue
+                    if closing && name == k { skip = nil; continue }
+                    // </head> may be left out: the body ends the head.
+                    guard k == "head", !closing, name == "body" else { continue }
+                    skip = nil
                 }
                 guard !name.isEmpty else { continue }   // <!DOCTYPE>, <?xml?>
                 flushText()

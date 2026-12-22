@@ -85,9 +85,10 @@ enum Recognition {
             let job = waiting.removeFirst()
             current = job.id
             queue.async(execute: job.run)
+            let (id, fail) = (job.id, job.fail)   // not the job: its `run` holds the picture, for the two minutes
             DispatchQueue.global().asyncAfter(deadline: .now() + limit) {
-                guard self.ended(job.id, stuck: true) else { return }
-                job.fail(NSError(domain: "Vision", code: 1, userInfo: [NSLocalizedDescriptionKey: "Vision did not answer"]))
+                guard self.ended(id, stuck: true) else { return }
+                fail(NSError(domain: "Vision", code: 1, userInfo: [NSLocalizedDescriptionKey: "Vision did not answer"]))
             }
         }
 
@@ -116,20 +117,26 @@ enum Recognition {
         // Requests let in past the two by expire(): they took no slot, so their leave() gives none back. Without this
         // count every such entry added a slot for good (free rose to 3, 4, ... once they left) and the limit was lost.
         private var over = 0
-        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var waiting: [(id: Int, go: CheckedContinuation<Void, Never>)] = []
+        private var last = 0
         func enter() async {
             if free > 0 { free -= 1; return }
+            last += 1
+            let id = last
             await withCheckedContinuation { c in
-                waiting.append(c)
-                Task { try? await Task.sleep(nanoseconds: 15_000_000_000); self.expire() }
+                waiting.append((id, c))
+                Task { try? await Task.sleep(nanoseconds: 15_000_000_000); self.expire(id) }
             }
         }
         func leave() {
             if over > 0 { over -= 1; return }
-            if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
+            if waiting.isEmpty { free += 1 } else { waiting.removeFirst().go.resume() }
         }
-        private func expire() {
-            if !waiting.isEmpty { over += 1; waiting.removeFirst().resume() }
+        /// The waiter whose own 15 s are over, if it still waits (one already in let the next one past the two).
+        private func expire(_ id: Int) {
+            guard let i = waiting.firstIndex(where: { $0.id == id }) else { return }
+            over += 1
+            waiting.remove(at: i).go.resume()
         }
     }
     static let gate = Gate()

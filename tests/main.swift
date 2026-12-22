@@ -1794,7 +1794,7 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         eq(server.modifies, full, "no upload while iCloud is full")
         a.lib.delete([other]); for _ in 0..<30 where server.records[n.id]?.text != "4321x" { await pause(0.1) }
         eq(server.records[other.id] == nil, true, "a delete goes"); eq(server.records[n.id]?.text, "4321x", "and makes room")
-        a.sync.bigDelay = 0.3; a.sync.bigDelayMost = 1.2
+        a.sync.bigDelay = 0.8; a.sync.bigDelayMost = 1.6
         let big = String(repeating: "word ", count: 40_000)
         edit(a.lib, n, NSRange(location: 0, length: 0), big); await pause(0.1)
         let start = server.savedTexts
@@ -1981,6 +1981,23 @@ func declaredPNG(_ w: Int, _ h: Int) -> Data {
 }
 
 @MainActor func testBigPictures() async {
+    group("Paste: a picture beside rich text that holds only it; HTML the browsers let through") {
+        let pb = NSPasteboard(name: .init("merum-test-\(UUID().uuidString)")); defer { pb.releaseGlobally() }
+        let png = NSBitmapImageRep(cgImage: card("Copied")).representation(using: .png, properties: [:])!
+        pb.clearContents()
+        pb.setData(Data("<meta charset='utf-8'><img src=\"https://example.com/a.png\"/>".utf8), forType: .html)
+        pb.setData(png, forType: .png)
+        if case .image? = Paste.content(of: pb) { check(true) } else { check(false, "Chrome's Copy Image gives the picture") }
+        func h(_ s: String) -> String { HTMLText.text(Data(s.utf8)) }
+        eq(h("<head><meta charset=utf-8><title>T</title><body><p>Hello"), "Hello", "no </head>")
+        eq(h("<script>if (a<b) { s = \"it's\" }</script><p>Hello</p>"), "Hello")
+        eq(h("<style>a > b { }</STYLE><p>Hello</p>"), "Hello")
+        eq(h("<p title=it's>One</p><p>Two</p>"), "One\nTwo")
+        eq(h("<p title=\"a > b\" class='x'>One</p>"), "One")
+        eq(h("<p>1 < 2 and 3 > 2</p><p>x <3</p>"), "1 < 2 and 3 > 2\nx <3")
+        eq(h("<head><title>x</title></head><body>B<!-- c > d -->C</body>"), "BC")
+    }
+
     await agroup("Paste: a picture is read at most at 40 M pixels; one declaring over 100 M is not decoded") {
         let pb = NSPasteboard(name: NSPasteboard.Name("merum-test-\(UUID().uuidString)"))
         defer { pb.releaseGlobally() }

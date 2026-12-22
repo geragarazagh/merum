@@ -119,7 +119,7 @@ enum Paste {
         }
         if let s = pb.string(forType: .string) { return .text(s) }
         for t in [NSPasteboard.PasteboardType.rtfd, .rtf, .html, NSPasteboard.PasteboardType("com.apple.webarchive")] where types.contains(t) {
-            if let data = pb.data(forType: t), let s = plain(data, t.rawValue) { return .text(s) }
+            if let data = pb.data(forType: t), let s = plain(data, t.rawValue), !blank(s) { return .text(s) }
         }
         if types.contains(.pdf), let data = pb.data(forType: .pdf), let c = pdf(data) { return c }
         if let image = picture(pb) { return .image(image) }
@@ -176,7 +176,7 @@ enum Paste {
         for item in pb.items {
             for (type, value) in item {
                 if let d = value as? Data, [UTType.rtfd, .rtf, .html, .webArchive].contains(where: { UTType(type)?.conforms(to: $0) == true }),
-                   let s = plain(d, type) { return .text(s) }
+                   let s = plain(d, type), !blank(s) { return .text(s) }
             }
         }
         for item in pb.items {
@@ -225,6 +225,10 @@ enum Paste {
     static func paths(_ urls: [URL]) -> String {
         urls.map { $0.standardizedFileURL.path }.joined(separator: "\n")
     }
+
+    /// Rich text that holds only a picture (Copy Image in Chrome or Safari puts one beside the picture itself): not text,
+    /// the picture is read. Taken as text it put in nothing and deleted what was selected.
+    static func blank(_ s: String) -> Bool { s.unicodeScalars.allSatisfy(CharacterSet.whitespacesAndNewlines.contains) }
 
     /// The plain string of rich text; attachments (U+FFFC) leave no mark. HTML and web archives are read by HTMLText,
     /// never by NSAttributedString's HTML import (WebKit, which may fetch what the page names); RTF and RTFD name
