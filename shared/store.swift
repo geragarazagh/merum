@@ -10,10 +10,11 @@
 // atomic (a whole new file renamed over the old one) and done on a background queue from immutable copies of the texts
 // taken on the main thread (~1 ms per 10 M characters). flush() writes what is pending and waits: on hide, background
 // and quit. Order inside a write, so a crash at any point loses nothing: the bases of new edits first (a base beside
-// a different text is the proof of an edit not yet in iCloud: Sync.start), then the texts, then notes.json (which names
+// a different text is the proof of an edit not yet in iCloud: Sync.start; a name, pin or place changed in that very
+// moment has no such proof and goes up with its note's next change), then the texts, then notes.json (which names
 // the notes being removed), then the removed notes' files, then sync.json, then the bases no longer needed. A write
-// that fails (a full disk) stops there: what it held is marked again and tried again, and sync.json, which would call
-// it saved, waits for it. On load a text file the list does not name is a note whose list entry never got written and
+// that fails (a full disk, one file locked) keeps no other file back: what failed is marked and tried again, and
+// sync.json, which would call it saved, waits for it. On load a text file the list does not name is a note whose list entry never got written and
 // is kept; one the list names as removed is deleted. A file that is there but cannot be read is never written over:
 // it is set aside under another name first.
 import Foundation
@@ -69,9 +70,10 @@ import UIKit
     /// A test copy («Merum Test.app», TEST=1 ./build) has a folder of its own: opened beside the real one, both would
     /// write one list, and the last to write would win.
     nonisolated static var defaultDirectory: URL {
-        let test = Bundle.main.bundleIdentifier?.hasSuffix(".test") == true
-        return test ? personsDirectory.deletingLastPathComponent().appendingPathComponent("Merum Test") : personsDirectory
+        return testCopy ? personsDirectory.deletingLastPathComponent().appendingPathComponent("Merum Test") : personsDirectory
     }
+    /// Set at the start by the Mac app, whose command line may run through a link that Bundle.main does not follow.
+    nonisolated(unsafe) static var testCopy = Bundle.main.bundleIdentifier?.hasSuffix(".test") == true
     /// The person's own notes, whatever build asks.
     nonisolated static var personsDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Merum")
@@ -107,6 +109,8 @@ import UIKit
     }
     private var unwritten: Set<UUID> = []
     func syncChanged() { syncState = true; schedule() }
+    /// sync.json was read and makes no sense: kept beside, as any file that cannot be read.
+    func syncUnreadable() { unreadable.insert(syncURL); lastSync = nil }
     /// Whether this folder has been synced by some build (App: a build without iCloud then keeps the marks for it).
     var wasSynced: Bool { FileManager.default.fileExists(atPath: syncURL.path) }
     /// sync.json as last written: a pass that changed nothing writes nothing (every 15 s while the window is shown).
@@ -133,15 +137,18 @@ import UIKit
         var meta: Data?
         var removals: [UUID] = []
         var sync: Data?
+        /// Files to set aside before they are written over (`unreadable`).
+        var aside: Set<URL> = []
+        var isEmpty: Bool { texts.isEmpty && bases.isEmpty && meta == nil && removals.isEmpty && sync == nil }
     }
 
     /// Jobs that failed, from the write queue to the main thread. While one waits here no later job writes sync.json.
     private final class Failures: @unchecked Sendable {   // both under `lock`
         private let lock = NSLock()
         private var jobs: [Job] = [], full = false
-        func add(_ j: Job, _ e: Error) {
-            let posix = ((e as NSError).userInfo[NSUnderlyingErrorKey] as? NSError).map { $0.domain == NSPOSIXErrorDomain ? Int32($0.code) : 0 }
-            lock.lock(); jobs.append(j); full = (e as? CocoaError)?.code == .fileWriteOutOfSpace || posix == ENOSPC || posix == EDQUOT; lock.unlock()
+        func add(_ j: Job, _ e: Error?) {
+            let posix = ((e as NSError?)?.userInfo[NSUnderlyingErrorKey] as? NSError).map { $0.domain == NSPOSIXErrorDomain ? Int32($0.code) : 0 }
+            lock.lock(); jobs.append(j); if e != nil { full = (e as? CocoaError)?.code == .fileWriteOutOfSpace || posix == ENOSPC || posix == EDQUOT }; lock.unlock()
         }
         func take() -> (jobs: [Job], full: Bool) { lock.lock(); defer { lock.unlock() }; let j = jobs; jobs = []; return (j, full) }
         var any: Bool { lock.lock(); defer { lock.unlock() }; return !jobs.isEmpty }
@@ -161,6 +168,7 @@ import UIKit
             if j.meta != nil { meta = true }
             for id in j.removals where library?.note(id: id) == nil { removals.insert(id); unwritten.insert(id) }
             syncState = true; lastSync = nil
+            unreadable.formUnion(j.aside)
         }
         return !jobs.isEmpty
     }
@@ -182,36 +190,40 @@ import UIKit
         if syncState, let d = syncSource?.syncStateData(), d != lastSync { job.sync = d; lastSync = d }
         unwritten.subtract(removals)
         texts = []; removals = []; bases = []; meta = false; syncState = false
-        let aside = unreadable
-        unreadable.subtract(job.texts.map { textURL($0.0) }); if job.meta != nil { unreadable.remove(metaURL) }
+        job.aside = unreadable.intersection(job.texts.map { textURL($0.0) } + [metaURL, syncURL])
+        unreadable.subtract(job.aside)
         let run: @Sendable () -> Void = { [dir, notesDir, baseDir, metaURL, syncURL, job, failures] in
             let fm = FileManager.default
-            func put(_ d: Data, _ url: URL) throws {
-                if aside.contains(url) {
-                    let kept = url.deletingPathExtension().appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970))")
-                    if fm.fileExists(atPath: url.path) { try fm.moveItem(at: url, to: kept) }
-                }
-                try d.write(to: url, options: .atomic)
+            // Each file on its own: one that cannot be written keeps none of the others off the disk. What failed is kept.
+            var failed = Job(), aside = job.aside, why: Error?
+            func put(_ d: Data, _ url: URL, _ note: () -> Void) {
+                do {
+                    if aside.contains(url) {
+                        let kept = url.deletingPathExtension().appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970))")
+                        if fm.fileExists(atPath: url.path) { try fm.moveItem(at: url, to: kept) }
+                        aside.remove(url)
+                    }
+                    try d.write(to: url, options: .atomic)
+                } catch { why = error; note() }
             }
             func text(_ dir: URL, _ id: UUID) -> URL { dir.appendingPathComponent(id.uuidString + ".txt") }
-            do {
-                for d in [dir, notesDir] { try fm.createDirectory(at: d, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
-                for case (let id, let s?) in job.bases {
-                    try fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
-                    try put(Store.utf8(s), text(baseDir, id))
-                }
-                for (id, s) in job.texts { try put(Store.utf8(s), text(notesDir, id)) }
-                if let m = job.meta { try put(m, metaURL) }
-                // Only once the list says they are going: a listed note with no file would come back empty.
-                for id in job.meta == nil ? [] : job.removals { try? fm.removeItem(at: text(notesDir, id)) }
-                if let s = job.sync {
-                    guard !failures.any else { throw CocoaError(.fileWriteUnknown) }
-                    try put(s, syncURL)
-                }
+            for d in [dir, notesDir] { try? fm.createDirectory(at: d, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
+            if job.bases.contains(where: { $0.1 != nil }) { try? fm.createDirectory(at: baseDir, withIntermediateDirectories: true) }
+            for case (let id, let s?) in job.bases { put(Store.utf8(s), text(baseDir, id)) { failed.bases.append((id, s)) } }
+            for (id, s) in job.texts { put(Store.utf8(s), text(notesDir, id)) { failed.texts.append((id, s)) } }
+            if let m = job.meta { put(m, metaURL) { failed.meta = m } }
+            // Only once the list says they are going: a listed note with no file would come back empty.
+            if job.meta == nil || failed.meta != nil { failed.removals = job.removals }
+            else { for id in job.removals { try? fm.removeItem(at: text(notesDir, id)) } }
+            // sync.json last, and only over what is all on disk: it would call the rest saved.
+            if failed.isEmpty && !failures.any {
+                if let s = job.sync { put(s, syncURL) { failed.sync = s } }
                 for (id, s) in job.bases where s == nil { try? fm.removeItem(at: text(baseDir, id)) }
-            } catch {
-                failures.add(job, error)
+            } else {
+                failed.sync = job.sync ?? Data()
+                failed.bases += job.bases.filter { $0.1 == nil }
             }
+            if !failed.isEmpty { failed.aside = aside; failures.add(failed, why) }
         }
         if wait { queue.sync(execute: run) } else { queue.async(execute: run) }
         if wait { retryFailed() } else {
@@ -369,7 +381,12 @@ import UIKit
 
     /// What Sync stored, and the bases of notes with unsynced edits.
     func loadSync() -> (state: Data?, bases: [UUID: NSString]) {
-        let state = try? Data(contentsOf: syncURL)
+        var state: Data?
+        switch Self.read(syncURL) {
+        case .data(let d): state = d
+        case .absent: break
+        case .denied, .failed: unreadable.insert(syncURL)
+        }
         var bases: [UUID: NSString] = [:]
         for f in (try? FileManager.default.contentsOfDirectory(at: baseDir, includingPropertiesForKeys: nil)) ?? [] {
             guard let id = UUID(uuidString: f.deletingPathExtension().lastPathComponent), let d = try? Data(contentsOf: f) else { continue }

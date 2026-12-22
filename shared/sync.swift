@@ -139,12 +139,16 @@ struct Fields: OptionSet {
 
     /// Records whose text has not come down yet. In sync.json too: the token past them is.
     private var missing: Set<UUID> = []
+    /// Notes here that iCloud says are deleted, whose record could not be asked for: they go if it is truly gone.
+    private var unsure: Set<UUID> = []
+    /// Ids that went up as new records with no answer yet (it may have been lost): iCloud may hold them.
+    private var sentNew: Set<UUID> = []
 
     // In memory only.
     private var edits: [UUID: Int] = [:]
-    /// Ids that went up as new records, or as deletes, with no answer yet (it may have been lost): what CloudKit holds
-    /// of them is not known.
-    private var sentNew: Set<UUID> = [], sentDeletes: Set<UUID> = []
+    private var fieldEdits: [UUID: Int] = [:]
+    /// The same for deletes; an undo ends with the app, and so does the need to know.
+    private var sentDeletes: Set<UUID> = []
     /// Big notes being typed in: the first and the last key since their text last went.
     private var typing: [UUID: (first: Date, last: Date)] = [:]
     /// The longest a big note waits for a pause in typing.
@@ -231,6 +235,7 @@ struct Fields: OptionSet {
     func setForeground(_ on: Bool) {
         poll?.cancel(); poll = nil
         guard on, started else { return }
+        fullUntil = nil   // the person may have made room meanwhile: asked once at each show
         fetchNow()
         poll = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -286,7 +291,7 @@ struct Fields: OptionSet {
     }
 
     /// Something has to go up.
-    private var waiting: Bool { !dirtyText.isEmpty || !dirtyFields.isEmpty || !deletes.isEmpty }
+    var waiting: Bool { !dirtyText.isEmpty || !dirtyFields.isEmpty || !deletes.isEmpty }
 
     /// Runs a pass, or lets the one under way run once more, and waits for its end, `most` seconds at the longest.
     private func finish(most: Double, held: Bool = true) async -> CloudError? {
@@ -343,6 +348,7 @@ struct Fields: OptionSet {
 
     func localFieldsChanged(_ note: Note, _ fields: Fields) {
         dirtyFields[note.id, default: []].formUnion(fields)
+        fieldEdits[note.id, default: 0] += 1
         edits[note.id, default: 0] += 1
         changed(big: false)
     }
@@ -507,6 +513,7 @@ struct Fields: OptionSet {
             schedule(after: backoff)
         case .retryAfter(let s):
             holdUntil = Date().addingTimeInterval(max(s, 1))
+            timer?.cancel(); timer = nil   // an edit or the poll may have set an earlier one during the pass
             schedule(after: max(s, 1))
         case .network:
             backoff = min(max(backoff * 2, 10), 300)
@@ -524,7 +531,7 @@ struct Fields: OptionSet {
     /// The zone or the account is new: nothing on the server is known, and every note here goes up.
     private func startOver() {
         token = nil; metas = [:]; tags = [:]; zoneReady = false; subscribed = false; deletes = []
-        sentNew = []; sentDeletes = []; missing = []; dirtyText = []; dirtyFields = [:]
+        sentNew = []; sentDeletes = []; missing = []; unsure = []; dirtyText = []; dirtyFields = [:]
         for id in bases.keys { library.store?.baseChanged(id) }
         bases = [:]
         for n in library.notes { dirtyText.insert(n.id); dirtyFields[n.id] = .all }
@@ -559,7 +566,9 @@ struct Fields: OptionSet {
                 }
             } else if !unread.contains(id) {
                 missing.remove(id)
+                if unsure.contains(id) { receiveDeletion(id) }
             }
+            if !missing.contains(id) { unsure.remove(id) }
         }
     }
 
@@ -583,8 +592,9 @@ struct Fields: OptionSet {
             missing.insert(r.id)
             return
         }
-        // Not under a character being composed (an accent, Pinyin): the marked range would be left on other text.
-        for _ in 0..<100 where library.note(id: r.id).map(library.composing) == true { try? await Task.sleep(nanoseconds: 200_000_000) }
+        // Not under a character being composed (an accent, Pinyin): the marked range would be left on other text. Fetched
+        // again a little later, as a text that did not come.
+        if composing(r.id) { missing.insert(r.id); return }
         let position = Sync.sane(r.position), created = Sync.sane(r.created), modified = Sync.sane(r.modified)
         if let n = library.note(id: r.id) {
             let local = n.textSnapshot
@@ -593,6 +603,7 @@ struct Fields: OptionSet {
                 mergedText = nil
             } else if dirtyText.contains(r.id) {
                 guard let merged = await merge(n, base: bases[r.id], local: local, remote: remote) else { return }
+                if composing(r.id) { missing.insert(r.id); return }
                 mergedText = merged
             } else {
                 mergedText = remote
@@ -655,6 +666,8 @@ struct Fields: OptionSet {
         }
     }
 
+    private func composing(_ id: UUID) -> Bool { library.note(id: id).map(library.composing) == true }
+
     /// A note gone for good: nothing of it waits to go up.
     private func forgetPending(_ id: UUID) {
         clearText(id); dirtyFields[id] = nil
@@ -675,9 +688,8 @@ struct Fields: OptionSet {
     private func receiveDeletions(_ ids: [UUID]) async throws {
         let held = ids.filter { library.note(id: $0) != nil }
         let (current, unread) = try await fetchAll(held)
-        // Not known whether they are gone: the page is fetched again (its token is not taken).
-        guard unread.isEmpty else { throw CloudError.network }
-        for id in ids {
+        missing.formUnion(unread); unsure.formUnion(unread)
+        for id in ids where !unread.contains(id) {
             if let r = current[id] {
                 if r.text != nil { await receive(r) } else { missing.insert(id) }
             } else {
@@ -743,7 +755,7 @@ struct Fields: OptionSet {
             let dels = deletes.filter { !missing.contains($0) }
             if ids.isEmpty && dels.isEmpty { return }
             // Batches by count and by the bytes of the texts inside the records.
-            var batch: [CloudNote] = [], sent: [UUID: (edits: Int, text: NSString?)] = [:], bytes = 0
+            var batch: [CloudNote] = [], sent: [UUID: (edits: Int, fields: Int, text: NSString?)] = [:], bytes = 0
             for id in ids {
                 guard let n = library.note(id: id) else { continue }
                 // The text goes when it changed or the record is new; a rename alone sends only the fields.
@@ -754,8 +766,8 @@ struct Fields: OptionSet {
                 bytes += inline
                 batch.append(CloudNote(id: id, title: n.title, created: n.created, modified: n.modified, position: n.position,
                                        renamed: n.renamed, pinned: n.pinned, text: text, meta: metas[id], tag: tags[id]))
-                sent[id] = (edits[id, default: 0], text)
-                if metas[id] == nil { sentNew.insert(id) }
+                sent[id] = (edits[id, default: 0], fieldEdits[id, default: 0], text)
+                if metas[id] == nil, sentNew.insert(id).inserted { library.store?.syncChanged() }
             }
             var unknown = false
             var delBatch = Array(dels.prefix(max(0, batchLimit - batch.count)))
@@ -805,6 +817,9 @@ struct Fields: OptionSet {
                     // Deleted, or left empty, while its first upload travelled: its delete goes next.
                     if library.note(id: id) == nil { deletes.insert(id) }
                     guard let s = sent[id] else { continue }
+                    // The fields that went are up, whatever was typed meanwhile: marked still, they would win over a rename
+                    // made elsewhere later.
+                    if fieldEdits[id, default: 0] == s.fields { dirtyFields[id] = nil }
                     if edits[id, default: 0] == s.edits {
                         forgetPending(id)
                     } else if let t = s.text {
@@ -869,6 +884,8 @@ struct Fields: OptionSet {
         // Since 0.10; a state written before has neither (then every field of a marked note is marked).
         var fields: [String: Int]?
         var missing: [String]?
+        var unsure: [String]?
+        var sentNew: [String]?
     }
 
     /// The same bytes for the same state (sorted), so the store can tell that nothing changed.
@@ -878,7 +895,8 @@ struct Fields: OptionSet {
                       tags: Dictionary(uniqueKeysWithValues: tags.map { ($0.key.uuidString, $0.value) }),
                       dirtyText: ids(dirtyText), dirtyFields: ids(dirtyFields.keys),
                       deletes: ids(deletes), zoneReady: zoneReady, subscribed: subscribed, userID: userID,
-                      fields: Dictionary(uniqueKeysWithValues: dirtyFields.map { ($0.key.uuidString, $0.value.rawValue) }), missing: ids(missing))
+                      fields: Dictionary(uniqueKeysWithValues: dirtyFields.map { ($0.key.uuidString, $0.value.rawValue) }), missing: ids(missing),
+                      unsure: ids(unsure), sentNew: ids(sentNew))
         let e = JSONEncoder()
         e.outputFormatting = .sortedKeys
         return (try? e.encode(s)) ?? Data()
@@ -886,12 +904,13 @@ struct Fields: OptionSet {
 
     private func restore(_ data: Data) {
         // Unreadable state costs a full fetch and a full upload, never a note.
-        guard let s = try? JSONDecoder().decode(State.self, from: data) else { return }
+        guard let s = try? JSONDecoder().decode(State.self, from: data) else { library.store?.syncUnreadable(); return }
         func ids(_ a: [String]) -> Set<UUID> { Set(a.compactMap(UUID.init(uuidString:))) }
         token = s.token
         metas = Dictionary(s.metas.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } }, uniquingKeysWith: { a, _ in a })
         tags = Dictionary(s.tags.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } }, uniquingKeysWith: { a, _ in a })
         dirtyText = ids(s.dirtyText); deletes = ids(s.deletes); missing = ids(s.missing ?? [])
+        unsure = ids(s.unsure ?? []); sentNew = ids(s.sentNew ?? [])
         for id in ids(s.dirtyFields) { dirtyFields[id] = s.fields?[id.uuidString].map(Fields.init(rawValue:)) ?? .all }
         zoneReady = s.zoneReady; subscribed = s.subscribed; userID = s.userID
     }

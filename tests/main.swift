@@ -753,6 +753,11 @@ func testMerge() {
         eq(m("Dentist Monday\n", "Dentist Thursday\n", "Dentist Friday\n"), "Dentist Thursday\nDentist Friday\n")
         eq(m("Total 1500 due", "Total 1750 due", "Total 2100 due"), "Total 1750 due\nTotal 2100 due")
         eq(m("Call 10:30 Ann", "Call 11:30 Ann", "Call 10:45 Ann"), "Call 11:30 Ann\nCall 10:45 Ann")
+        eq(m("Total 150", "Total 1500", "Total 250"), "Total 1500\nTotal 250")
+        eq(m("Total 150", "Total 160", "Total 2150"), "Total 160\nTotal 2150")
+        eq(m("Total 150 x", "Total 250 x", "Total 1500 x"), "Total 250 x\nTotal 1500 x")
+        eq(m("Total ", "Total 15%", "Total 20%"), "Total 15%\nTotal 20%")
+        eq(m("a cat sat", "a big cat sat", "a cat sat down"), "a big cat sat down")
         eq(m("Total ", "Total 15", "Total 20"), "Total 15\nTotal 20")
         eq(m("a\nPay 15.50 now\nb", "a\nPay 16.50 now\nb", "a\nPay 15.75 now\nb"), "a\nPay 16.50 now\nPay 15.75 now\nb")
         eq(m("milk and eggs\n", "milk, bread and eggs\n", "milk and ten eggs\n"), "milk, bread and ten eggs\n")
@@ -763,7 +768,8 @@ func testMerge() {
         eq(m(nil, "a\nb", "a\nb\nc"), "a\nb\nc", "no base, one holds the other")
         eq(m("p1\n\np2\n\np3\n", "p1 edited\n\np2\n\np3\n", "p1\n\np2\n\np3 edited\n"), "p1 edited\n\np2\n\np3 edited\n")
         eq(m("abc", "", ""), "")
-        eq(m("abc", "", "abcd"), "d", "local deleted what remote left alone: deleted")
+        eq(m("abc", "", "abcd"), "abcd", "local deleted a word remote made longer: the change stays")
+        eq(m("abc x", "", "abc x y"), " y", "local deleted what remote left alone: deleted")
         eq(m("abc", "", "abXc"), "abXc", "local deleted what remote changed: the change stays")
     }
 
@@ -847,6 +853,8 @@ final class FakeServer: @unchecked Sendable {
 final class FakeDevice: CloudDatabase, @unchecked Sendable {
     let server: FakeServer
     var accountState: CloudAccount = .available(userID: "user-1")
+    /// Modifies answered before the network goes.
+    var stopAfter = Int.max
     init(_ s: FakeServer) { server = s }
 
     func account() async -> CloudAccount { accountState }
@@ -895,6 +903,8 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
 
     func modify(save: [CloudNote], delete: [UUID]) async throws -> (saved: [UUID: SaveOutcome], deleted: [UUID: CloudError?]) {
         server.modifies += 1
+        if stopAfter <= 0 { throw CloudError.network }
+        if stopAfter != .max { stopAfter -= 1 }
         if let f = server.beforeModify { server.beforeModify = nil; await f() }
         if !server.failModify.isEmpty { throw server.failModify.removeFirst() }
         guard server.zone else { throw CloudError.zoneNotFound }
@@ -1808,6 +1818,51 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         a.sync.autorun = false
     }
 
+    await agroup("Second round: one bad file or record holds nothing else back") {
+        let fm = FileManager.default, d1 = tempDir()
+        let server = FakeServer()
+        var a: Device? = Device(server, dir: d1)
+        let b = Device(server)
+        let n = a!.lib.newNote(), m = a!.lib.newNote()
+        edit(a!.lib, n, NSRange(location: 0, length: 0), "n"); edit(a!.lib, m, NSRange(location: 0, length: 0), "m")
+        await settle([a!, b]); a!.lib.flush()
+        // One text file locked: a directory stands in its place.
+        let path = d1.appendingPathComponent("Notes/\(n.id.uuidString).txt")
+        try! fm.removeItem(at: path); try! fm.createDirectory(at: path.appendingPathComponent("x"), withIntermediateDirectories: true)
+        edit(a!.lib, n, NSRange(location: 1, length: 0), "1"); edit(a!.lib, m, NSRange(location: 1, length: 0), "2"); a!.lib.rename(m, to: "Kept")
+        a!.lib.flush()
+        eq(try? String(contentsOf: d1.appendingPathComponent("Notes/\(m.id.uuidString).txt"), encoding: .utf8), "m2")
+        check((try! String(contentsOf: d1.appendingPathComponent("notes.json"), encoding: .utf8)).contains("Kept"))
+        try! fm.removeItem(at: path); a!.lib.flush()
+        eq(try? String(contentsOf: path, encoding: .utf8), "n1"); eq(a!.lib.trouble, nil)
+        // A deletion whose record cannot be asked for: the rest goes on, the note goes once it is known.
+        await settle([a!, b])
+        b.lib.delete(b.lib.notes.filter { $0.id == n.id }); await b.run()
+        server.unreadable = [n.id]
+        edit(a!.lib, m, NSRange(location: 0, length: 0), "x"); a!.sync.fetchNow(); await a!.run()
+        eq(server.records[m.id]?.text, "xm2", "uploads go on"); check(a!.lib.contains(n))
+        server.unreadable = []; await a!.run()
+        check(!a!.lib.contains(n), "gone once its record is known to be")
+        // A name that went up while its note was typed in does not win over a later one from elsewhere.
+        a!.lib.rename(m, to: "Mine")
+        server.afterModify = { edit(a!.lib, m, NSRange(location: 0, length: 0), "k") }
+        a!.db.stopAfter = 1; await a!.run(); a!.db.stopAfter = .max
+        b.sync.fetchNow(); await b.run(); b.lib.rename(b.lib.notes[0], to: "Theirs"); await b.run()
+        await settle([a!, b]); eq(a!.lib.notes.map(\.title), ["Theirs"])
+        // A new note sent, the answer lost, the app ended, the note deleted offline: it stays deleted.
+        let s = a!.lib.newNote(); edit(a!.lib, s, NSRange(location: 0, length: 0), "secret")
+        server.loseAnswer = true; await a!.run(); a!.lib.flush(); a = nil
+        let c = Device(server, dir: d1)
+        c.lib.delete(c.lib.notes.filter { $0.id == s.id })
+        await settle([c, b]); eq(c.lib.notes.map(\.title), ["Theirs"]); eq(server.records.count, 1)
+        // While a character is being composed another device's text waits, and nothing else does.
+        c.lib.composing = { $0.id == m.id }
+        edit(b.lib, b.lib.notes[0], NSRange(location: 0, length: 0), "far "); await b.run()
+        let o = c.lib.newNote(); c.sync.fetchNow(); await c.run()
+        check(!c.lib.note(id: m.id)!.text.hasPrefix("far")); check(server.records[o.id] != nil)
+        c.lib.composing = { _ in false }; await c.run(); check(c.lib.note(id: m.id)!.text.hasPrefix("far"))
+    }
+
     await agroup("Paste: pictures land in the order pasted, and in a note deleted meanwhile") {
         let server = FakeServer()
         let a = Device(server), b = Device(server)
@@ -1994,6 +2049,11 @@ func declaredPNG(_ w: Int, _ h: Int) -> Data {
         eq(h("<p title=it's>One</p><p>Two</p>"), "One\nTwo")
         eq(h("<p title=\"a > b\" class='x'>One</p>"), "One")
         eq(h("<p>1 < 2 and 3 > 2</p><p>x <3</p>"), "1 < 2 and 3 > 2\nx <3")
+        eq(h("<head><title>T</title><p>Hello"), "Hello", "neither </head> nor <body>")
+        eq(h("<head><script>var a=\"<body>\"; more()</script><style>p > a {}</style><title>T</title></head><body>B"), "B")
+        // Rich text with no words and no picture beside it: nothing, never its source.
+        pb.clearContents(); pb.setData(Data("<img src=x>".utf8), forType: .html)
+        check(Paste.content(of: pb) == nil, "markup is not pasted as text")
         eq(h("<head><title>x</title></head><body>B<!-- c > d -->C</body>"), "BC")
     }
 

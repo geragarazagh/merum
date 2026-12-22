@@ -164,7 +164,7 @@ Keep both objects alive (the library holds them weakly).
   notes.json keeps `pinned` per note.
 - What a client may delete in iCloud (2026-11-25, after records vanished in tests): only a record of a note it holds
   (fetched or uploaded) and the person deleted (Delete, ⌘A Delete, undo of New Note) or `leave` dropped (made here).
-  Before a delete goes, the record is fetched: one changed on another device since this one last saw it is not
+  Before a delete goes, the record's change tag is asked for: one changed on another device since this one last saw it is not
   deleted, and the note comes back with that change. A note deleted elsewhere while this device has unsynced edits
   stays and goes up again. A deletion coming from iCloud is checked too: a note held here goes only if its record is
   really gone (asked for first), and an id that comes both as a record and as a deletion in one fetch is kept. ⌘A ⌘⌫
@@ -211,7 +211,7 @@ Keep both objects alive (the library holds them weakly).
 - `Found` (shared/found.swift, the one copy): `Found.first(query, in: text)` is the search's one rule (any case, any
   accents); `Found.line(at:in:)` a row's worth of the text around a found place. Both lists show it in place of the
   note's beginning while a search is typed (a note found by its name alone keeps its beginning), and a note opened from
-  the search opens at that place: selected on the Mac, the caret right after it on the iPhone and iPad (`Editors.open`).
+  the search opens at that place: on the Mac selected while the list has the keys, the caret after it once the text has them; the caret right after it on the iPhone and iPad (`Editors.open`).
 - `Search` (shared/search.swift, the one copy): a note is found when its name and text together hold every word typed, in
   any order, any case and accents; when none does, the same keys are read as the other keyboard (English, Russian,
   Ukrainian) would have typed them. `find(in:)` for the lists, `place(title:text:)` where a found note opens (the Mac),

@@ -59,7 +59,8 @@ enum Merge {
     /// apply; where both changed the same place differently, both versions stay, this device's first, each on its own
     /// line. A place is never smaller than a word or a number: «Monday» made «Thursday» here and «Friday» there, or 1500
     /// made 1750 and 2100, are two versions of the line, not letters and digits of both mixed into one. Without a base
-    /// (lost), the lines the two share at the start and the end stay once, and both middles stay.
+    /// (lost), the lines the two share at the start and the end stay once, and both middles stay; when one text holds all
+    /// of the other, it alone.
     static func threeWay(base: NSString?, local: NSString, remote: NSString) -> NSString {
         if local.isEqual(to: remote as String) { return local }
         guard let base else {
@@ -143,9 +144,15 @@ enum Merge {
 
     /// Whether two changes that do not touch lie in one word or number of the base (10:30 made 11:30 here, 10:45 there).
     static func sameWord(_ a: Hunk, _ b: Hunk, in u: UnsafeBufferPointer<UInt16>) -> Bool {
-        let (from, to) = a.s <= b.s ? (a.e, b.s) : (b.e, a.s)
+        let (first, second) = a.s <= b.s ? (a, b) : (b, a)
+        let from = first.e, to = second.s
         guard from <= to, to - from < 1000 else { return false }
-        for k in from...to where !joins(u, k) { return false }
+        for k in from...to where !joins(u, k) {
+            // The word's own edge, where a change lengthens it: 150 made 1500 here and 250 there.
+            if k == to, k > 0, isWord(u[k - 1]), let c = second.text.first, isWord(c) { continue }
+            if k == from, k < u.count, isWord(u[k]), let c = first.text.last, isWord(c) { continue }
+            return false
+        }
         return true
     }
 
@@ -304,9 +311,11 @@ enum Merge {
         return false
     }
 
+    /// Whether two texts put side by side would read as one: no space between («15%» and «20%» are not «15%20%»).
     private static func glued(_ l: [UInt16], _ r: [UInt16]) -> Bool {
+        func space(_ u: UInt16) -> Bool { u == 0x20 || (0x09...0x0D).contains(u) || u == 0xA0 || u == 0x2028 || u == 0x2029 }
         guard let a = l.last, let c = r.first else { return false }
-        return isWord(a) && isWord(c)
+        return !space(a) && !space(c)
     }
 
     private static func isDigit(_ u: UInt16) -> Bool { u >= 0x30 && u <= 0x39 }

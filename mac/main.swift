@@ -38,6 +38,8 @@ if args.dropFirst().filter({ !$0.hasPrefix("-psn_") }) == ["--login"] {
     exit(0)
 }
 
+Store.testCopy = appBundle.bundleIdentifier?.hasSuffix(".test") == true   // before the command line reads a folder
+
 // The Mac App Store edition is sandboxed and has no merum-cli (its Mach port would need an app group's name): the
 // command line comes with the edition from GitHub.
 #if !APPSTORE

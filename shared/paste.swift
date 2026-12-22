@@ -117,7 +117,7 @@ enum Paste {
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             return .text(paths(urls))
         }
-        if let s = pb.string(forType: .string) { return .text(s) }
+        if let s = pb.string(forType: .string), !s.isEmpty { return .text(s) }
         for t in [NSPasteboard.PasteboardType.rtfd, .rtf, .html, NSPasteboard.PasteboardType("com.apple.webarchive")] where types.contains(t) {
             if let data = pb.data(forType: t), let s = plain(data, t.rawValue), !blank(s) { return .text(s) }
         }
@@ -129,9 +129,9 @@ enum Paste {
         if let color = NSColor(from: pb) ?? (pb.readObjects(forClasses: [NSColor.self]) as? [NSColor])?.first { return .text(hex(color.cgColor)) }
         for item in pb.pasteboardItems ?? [] {
             for t in item.types {
-                if let s = item.string(forType: t), conformsToText(t.rawValue) { return .text(s) }
+                if !isRich(t.rawValue), let s = item.string(forType: t), !s.isEmpty, conformsToText(t.rawValue) { return .text(s) }
             }
-            for t in item.types {
+            for t in item.types where !isRich(t.rawValue) {
                 if let d = item.data(forType: t), let s = utf8(d) { return .text(s) }
             }
         }
@@ -172,7 +172,7 @@ enum Paste {
         // Several text items go in side by side, as UITextView pastes them: no break between them (measured 2026-12-02,
         // iOS 27.2: ["one", "two"] pastes as «onetwo»; until then joined here by line breaks, a break iOS never makes).
         // Rich items (HTML, RTF) come as the plain strings the pasteboard itself makes of them.
-        if pb.hasStrings, let s = pb.strings, !s.isEmpty { return .text(s.joined()) }
+        if pb.hasStrings, let s = pb.strings?.joined(), !s.isEmpty { return .text(s) }
         for item in pb.items {
             for (type, value) in item {
                 if let d = value as? Data, [UTType.rtfd, .rtf, .html, .webArchive].contains(where: { UTType(type)?.conforms(to: $0) == true }),
@@ -210,8 +210,8 @@ enum Paste {
         }
         if pb.hasColors, let c = pb.color { return .text(hex(c.cgColor)) }
         for item in pb.items {
-            for (type, value) in item {
-                if let s = value as? String { return .text(s) }
+            for (type, value) in item where !isRich(type) {
+                if let s = value as? String, !s.isEmpty { return .text(s) }
                 if let d = value as? Data, conformsToText(type) || utf8(d) != nil, let s = utf8(d) { return .text(s) }
             }
         }
@@ -224,6 +224,12 @@ enum Paste {
     /// Full paths, one per line, in the order they were copied.
     static func paths(_ urls: [URL]) -> String {
         urls.map { $0.standardizedFileURL.path }.joined(separator: "\n")
+    }
+
+    /// Formats whose text `plain` gives: with none in them, their source code is no text either.
+    static func isRich(_ type: String) -> Bool {
+        guard let ut = UTType(type) else { return false }
+        return [UTType.rtfd, .flatRTFD, .rtf, .html, .webArchive].contains(where: ut.conforms(to:))
     }
 
     /// Rich text that holds only a picture (Copy Image in Chrome or Safari puts one beside the picture itself): not text,

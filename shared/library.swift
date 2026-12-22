@@ -386,7 +386,8 @@ import UIKit
             history.dropText(of: note)   // its earlier steps would no longer fit the text
             if landedWhileGone[note.id] == nil { landedWhileGone[note.id] = note.textSnapshot }
         }
-        let later = pastes[i...].filter { $0.note === note && $0.range.location == p.range.location }
+        // (One made over a selection that begins there keeps it: `shift` moves it on whole.)
+        let later = pastes[i...].filter { $0.note === note && $0.range.location == p.range.location && ($0.range.length == 0 || $0.range == p.range) }
         note.storage.replaceCharacters(in: r, with: text)
         // A paste made later at the same place stands after this one, in the order they were pasted.
         for q in later { q.follow(r.location + (text as NSString).length) }

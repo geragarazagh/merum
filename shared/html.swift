@@ -29,6 +29,7 @@ enum HTMLText {
         var out = ""
         var pre = 0
         var skip: String?            // inside a dropped element: its name
+        var inHead = false           // a script or style of the head: the head goes on after it
         var lists: [Int?] = []       // nil: bulleted; n: the next number
         var cellInRow = 0
         let s = Array(html.unicodeScalars)
@@ -67,7 +68,7 @@ enum HTMLText {
                 let end = Array("</\(k)".unicodeScalars)
                 while i < s.count, !(s[i] == "<" && i + end.count <= s.count && zip(s[i..<(i + end.count)], end).allSatisfy { $0.0.properties.lowercaseMapping == $0.1.properties.lowercaseMapping }) { i += 1 }
                 while i < s.count, s[i] != ">" { i += 1 }
-                i += 1; skip = nil; continue
+                i += 1; skip = inHead ? "head" : nil; continue
             }
             // A tag begins with a letter, «/», «!» or «?»; any other «<» is a less-than sign («a < b»).
             if s[i] == "<", i + 1 < s.count, s[i + 1] == "/" || s[i + 1] == "!" || s[i + 1] == "?" || s[i + 1].properties.isAlphabetic {
@@ -96,10 +97,13 @@ enum HTMLText {
                 let closing = inner.hasPrefix("/")
                 let name = inner.drop { $0 == "/" }.prefix { $0.isLetter || $0.isNumber }.lowercased()
                 if let k = skip {
-                    if closing && name == k { skip = nil; continue }
-                    // </head> may be left out: the body ends the head.
-                    guard k == "head", !closing, name == "body" else { continue }
-                    skip = nil
+                    if closing && name == k { skip = nil; inHead = false; continue }
+                    guard k == "head", !closing else { continue }
+                    // A script in the head is code there too; </head> and <body> may be left out: the first element
+                    // that has no place in a head ends it.
+                    if name == "script" || name == "style" { skip = name; inHead = true; continue }
+                    if ["title", "meta", "link", "base", "noscript", "template", "object", ""].contains(name) { continue }
+                    skip = nil; inHead = false
                 }
                 guard !name.isEmpty else { continue }   // <!DOCTYPE>, <?xml?>
                 flushText()
