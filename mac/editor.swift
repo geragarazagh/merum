@@ -231,6 +231,7 @@ private struct Parked {
                 guard let s = note.object as? NSTextStorage, s.editedMask.contains(.editedCharacters) else { return }
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    self.library.willSettle(s)
                     // A deletion has nothing to dress, but can change its paragraph's direction (its first letter gone,
                     // two paragraphs joined).
                     if s.editedRange.length > 0 { s.setAttributes(self.attributes, range: s.editedRange) }

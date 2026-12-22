@@ -3,17 +3,18 @@
 //
 // - Local first: every edit is on disk here before it goes anywhere; with no account or no network nothing changes for
 //   the person, and the queue (which notes changed, which were deleted) waits in sync.json until it can go.
-// - Up: a note's text and fields go a moment after the last edit (1.5 s; 5 s for a text over half a megabyte, which
-//   travels as a file), deletes likewise. Down: a silent push on the zone, and a fetch at launch and whenever the
+// - Up: a note's text and fields go a moment after an edit (1.5 s, and so on while typing goes on; a text over half a
+//   megabyte, which travels as a file each time, 5 s after the last key, once a minute at the most rarely), deletes
+//   likewise. Down: a silent push on the zone, and a fetch at launch and whenever the
 //   window is shown or the app comes forward (`fetchNow`), with the zone's change token kept between runs.
 // - Applying: a change from another device replaces only what differs (common start and end kept), so the caret and
 //   scroll of the open note stay; that note's text steps leave the undo history.
 // - Conflicts never lose text: a note changed here and elsewhere since the last sync is merged three ways against the
-//   text as last synced (Base/<id>.txt while it matters). Fields other than the text: the side that did not change
-//   them takes the other's. A note deleted on one device and edited on the other stays, with the edits.
+//   text as last synced (Base/<id>.txt while it matters). Fields other than the text, each on its own (a rename there
+//   and a pin here both stay): the side that did not change one takes the other's. A note deleted on one device and edited on the other stays, with the edits.
 // - Errors: an expired token fetches everything again; a missing zone (deleted from iCloud settings) is made again and
-//   every note goes up again; rate limits wait the time CloudKit names; network errors back off up to 5 minutes; a
-//   batch too large is halved; another iCloud account signed in starts over against that account, the notes here
+//   every note goes up again; rate limits wait the time CloudKit names, whatever happens meanwhile; no network is
+//   tried again after 10 s and then up to 5 minutes apart; with iCloud full only deletes go for ten minutes; a batch too large is halved; another iCloud account signed in starts over against that account, the notes here
 //   staying and going up to it.
 //
 // Everything CloudKit-specific sits behind `CloudDatabase`, so the logic runs in tests against an in-memory server.
@@ -53,6 +54,8 @@ enum CloudError: Error, Equatable {
     case limitExceeded
     /// Try again after so many seconds (rate limits, busy zone, unavailable service, network).
     case retryAfter(Double)
+    /// No network, or the answer was lost, and CloudKit names no time.
+    case network
     case other(String)
 }
 
@@ -66,6 +69,8 @@ enum CloudAccount: Equatable {
 struct ZoneChanges {
     var changed: [CloudNote] = []
     var deleted: [UUID] = []
+    /// Changed records that did not come (an error of their own): fetched again by themselves.
+    var unread: [UUID] = []
     var token: Data?
     var more = false
 }
@@ -84,8 +89,11 @@ protocol CloudDatabase: AnyObject {
     func ensureZone() async throws
     func ensureSubscription() async throws
     func fetchChanges(since token: Data?) async throws -> ZoneChanges
-    /// The current records for these ids; an id with no record is absent from the result.
-    func fetch(_ ids: [UUID]) async throws -> [UUID: CloudNote]
+    /// The current records for these ids; an id with no record is absent from `notes`, one whose record could not be
+    /// read just now is in `unread`: that is not «gone».
+    func fetch(_ ids: [UUID]) async throws -> (notes: [UUID: CloudNote], unread: Set<UUID>)
+    /// Only their change tags: a big note's text does not travel for a comparison.
+    func fetchTags(_ ids: [UUID]) async throws -> (tags: [UUID: String?], unread: Set<UUID>)
     func modify(save: [CloudNote], delete: [UUID]) async throws -> (saved: [UUID: SaveOutcome], deleted: [UUID: CloudError?])
 }
 
@@ -96,6 +104,13 @@ enum PushOutcome: Equatable {
 }
 
 // MARK: the engine
+
+/// The fields of a note beside its text (the name with «renamed»).
+struct Fields: OptionSet {
+    let rawValue: Int
+    static let title = Fields(rawValue: 1), pinned = Fields(rawValue: 2), position = Fields(rawValue: 4)
+    static let all: Fields = [.title, .pinned, .position]
+}
 
 @MainActor final class Sync: SyncPersisting {
     let library: Library
@@ -113,7 +128,8 @@ enum PushOutcome: Equatable {
     private var metas: [UUID: Data] = [:]
     private var tags: [UUID: String] = [:]
     private var dirtyText: Set<UUID> = []
-    private var dirtyFields: Set<UUID> = []
+    /// Which fields wait to go up, a mark for each: a pin here must not send an old name over a rename made elsewhere.
+    private var dirtyFields: [UUID: Fields] = [:]
     private var deletes: Set<UUID> = []
     private var zoneReady = false
     private var subscribed = false
@@ -121,14 +137,29 @@ enum PushOutcome: Equatable {
     /// The text as last synced, for notes with edits not yet up (Base/<id>.txt).
     private var bases: [UUID: NSString] = [:]
 
+    /// Records whose text has not come down yet. In sync.json too: the token past them is.
+    private var missing: Set<UUID> = []
+
     // In memory only.
     private var edits: [UUID: Int] = [:]
-    private var missing: Set<UUID> = []
+    /// Ids that went up as new records, or as deletes, with no answer yet (it may have been lost): what CloudKit holds
+    /// of them is not known.
+    private var sentNew: Set<UUID> = [], sentDeletes: Set<UUID> = []
+    /// Big notes being typed in: the first and the last key since their text last went.
+    private var typing: [UUID: (first: Date, last: Date)] = [:]
+    /// The longest a big note waits for a pause in typing.
+    var bigDelayMost: Double = 60
+    /// No pass before this: CloudKit named the time.
+    private var holdUntil: Date?
+    /// iCloud is full: only deletes go up before this (they make room).
+    private var fullUntil: Date?
+    private var accountNotices = 0
     private var running = false
     private var again = false
     private var fetchWanted = true
     private var remoteChanges = 0
-    private var waiters: [CheckedContinuation<CloudError?, Never>] = []
+    private var waiters: [Int: CheckedContinuation<CloudError?, Never>] = [:]
+    private var lastWaiter = 0
     private var timer: Task<Void, Never>?
     private var timerDue: Date?
     private var backoff: Double = 0
@@ -165,10 +196,24 @@ enum PushOutcome: Equatable {
             let (state, bases) = store.loadSync()
             if let state { restore(state) }
             self.bases = bases
-            missing = Set(store.missingText)
+            missing.formUnion(store.missingText)
+            // A text that is not here is not one the person emptied: nothing of it goes up, it is fetched.
+            for id in store.missingText where metas[id] != nil { dirtyText.remove(id); dropBase(id) }
+            // A list that had to be made anew has stand-in names: the real ones are fetched, never overwritten.
+            let unnamed = Set(store.unnamed)
+            if unnamed.contains(where: { metas[$0] != nil }) { token = nil }
+            for id in unnamed { dirtyFields[id] = nil }
+            for n in library.notes where unnamed.contains(n.id) && metas[n.id] == nil { dirtyText.insert(n.id) }
         }
+        for n in library.notes {
+            // A base beside another text is an edit that never went, even if the app was killed before sync.json said so.
+            guard let b = bases[n.id] else { continue }
+            if !n.textSnapshot.isEqual(to: b as String) { dirtyText.insert(n.id) } else if !dirtyText.contains(n.id) { dropBase(n.id) }
+        }
+        // Nothing waits for a note that is gone here, unless its delete still has to go.
+        for id in Set(bases.keys).union(dirtyText).union(dirtyFields.keys) where library.note(id: id) == nil && !deletes.contains(id) { forgetPending(id) }
         // A note in the list that never reached iCloud (first launch with sync, or made before an account existed).
-        for n in library.notes where metas[n.id] == nil { dirtyText.insert(n.id); dirtyFields.insert(n.id) }
+        for n in library.notes where metas[n.id] == nil && !(library.store?.unnamed.contains(n.id) ?? false) { dirtyText.insert(n.id); dirtyFields[n.id] = .all }
         observer = NotificationCenter.default.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.accountChanged() }
         }
@@ -216,26 +261,53 @@ enum PushOutcome: Equatable {
         return await fetchForPush()
     }
 
-    /// Runs a fetch to completion and flushes disk; if a run is already in flight, queues a fresh fetch and waits
-    /// until it finishes.
-    func fetchForPush() async -> PushOutcome {
+    /// Runs a fetch and flushes disk; if a run is already in flight, queues a fresh fetch and waits for it. Never waits
+    /// longer than `most` seconds: iOS gives a push about 30, a big upload may take more, and the pass goes on without.
+    func fetchForPush(most: Double = 25) async -> PushOutcome {
         guard started else { return .noData }
         let before = remoteChanges
         fetchWanted = true
-        let failure: CloudError?
-        if running {
-            again = true
-            failure = await withCheckedContinuation { waiters.append($0) }
-        } else {
-            timer?.cancel(); timer = nil; timerDue = nil
-            failure = await runPass()
-        }
+        let failure = await finish(most: most, held: false)   // a push is one try, even inside a named wait
         library.flush()
         if failure != nil && remoteChanges == before { return .failed }
         return remoteChanges > before ? .newData : .noData
     }
 
-    private func accountChanged() { paused = false; kick(fetch: true) }
+    /// The app is leaving the front for good or for long (an iPhone suspends it within seconds): what waits goes now,
+    /// a big note still being typed in too. True when nothing is left waiting.
+    @discardableResult func sendNow(most: Double = 25) async -> Bool {
+        guard started, !paused, waiting else { return true }
+        typing = [:]
+        _ = await finish(most: most)
+        library.flush()
+        return !waiting
+    }
+
+    /// Something has to go up.
+    private var waiting: Bool { !dirtyText.isEmpty || !dirtyFields.isEmpty || !deletes.isEmpty }
+
+    /// Runs a pass, or lets the one under way run once more, and waits for its end, `most` seconds at the longest.
+    private func finish(most: Double, held: Bool = true) async -> CloudError? {
+        if running { again = true } else {
+            if held, let h = holdUntil, h > Date() { return .retryAfter(h.timeIntervalSinceNow) }
+            timer?.cancel(); timer = nil; timerDue = nil
+            Task { @MainActor in await self.run() }
+        }
+        lastWaiter += 1
+        let id = lastWaiter
+        return await withCheckedContinuation { c in
+            waiters[id] = c
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(most * 1e9))
+                self?.waiters.removeValue(forKey: id)?.resume(returning: .network)
+            }
+        }
+    }
+
+    private func accountChanged() {
+        accountNotices += 1; paused = false; holdUntil = nil; fullUntil = nil
+        kick(fetch: true)
+    }
 
     /// Waiting work, for tests: nothing to send and nothing running.
     var idle: Bool { !running && dirtyText.isEmpty && dirtyFields.isEmpty && deletes.isEmpty && timer == nil }
@@ -254,17 +326,27 @@ enum PushOutcome: Equatable {
     func localTextChanged(_ note: Note) {
         dirtyText.insert(note.id)
         edits[note.id, default: 0] += 1
-        changed(big: note.length > Sync.inlineLimit / 3)
+        let big = note.length > Sync.inlineLimit / 3
+        if big { let now = Date(); typing[note.id] = (typing[note.id]?.first ?? now, now) }
+        changed(big: big)
     }
 
-    func localFieldsChanged(_ note: Note) {
-        dirtyFields.insert(note.id)
+    /// A picture's text landed in a note while it was deleted, and undo has brought it back: `was` is its text before.
+    func localRestoredChanged(_ note: Note, was: NSString) {
+        if bases[note.id] == nil, !dirtyText.contains(note.id), metas[note.id] != nil {
+            bases[note.id] = was; library.store?.baseChanged(note.id)
+        }
+        localTextChanged(note)
+    }
+
+    func localFieldsChanged(_ note: Note, _ fields: Fields) {
+        dirtyFields[note.id, default: []].formUnion(fields)
         edits[note.id, default: 0] += 1
         changed(big: false)
     }
 
     func localCreated(_ note: Note) {
-        dirtyText.insert(note.id); dirtyFields.insert(note.id)
+        dirtyText.insert(note.id); dirtyFields[note.id] = .all
         changed(big: false)
     }
 
@@ -272,17 +354,26 @@ enum PushOutcome: Equatable {
         // Its unsynced edits stay marked (upload skips notes not in the library): an undo before the delete has gone
         // leaves the record as it was and sends only what was waiting before.
         for n in notes {
-            if metas[n.id] != nil { deletes.insert(n.id) } else { forgetPending(n.id) }   // never in iCloud: nothing to send
+            // Never in iCloud: nothing to send. On its way there as a new record: the delete follows it.
+            if metas[n.id] != nil || sentNew.contains(n.id) { deletes.insert(n.id) } else { forgetPending(n.id) }
         }
         changed(big: false)
     }
 
     /// Back by undo: if its delete has not gone yet nothing needs to go (⌘Z right after ⌘A ⌘⌫ sends nothing, not
-    /// even a 10 M-character text again); if it has, the note goes up as a new record.
+    /// even a 10 M-character text again); if it has, the note goes up as a new record. A delete that went and has no
+    /// answer yet, or whose answer was lost, may or may not have taken the record: the note goes up, as a change if the
+    /// record is still there and as a new one if not (`upload`).
     func localRestored(_ notes: [Note]) {
-        for n in notes where deletes.remove(n.id) == nil {
-            metas[n.id] = nil; tags[n.id] = nil
-            dirtyText.insert(n.id); dirtyFields.insert(n.id)
+        for n in notes {
+            if deletes.remove(n.id) == nil {
+                metas[n.id] = nil; tags[n.id] = nil
+            } else if !sentDeletes.contains(n.id) {
+                continue
+            } else if bases[n.id] == nil, !dirtyText.contains(n.id) {
+                bases[n.id] = n.textSnapshot; library.store?.baseChanged(n.id)
+            }
+            dirtyText.insert(n.id); dirtyFields[n.id] = .all
         }
         changed(big: false)
     }
@@ -302,11 +393,14 @@ enum PushOutcome: Equatable {
     /// Off in tests, which call `run()` themselves.
     var autorun = true
 
-    /// One timer: an earlier due time replaces a later one, a later one waits for the earlier run.
+    /// One timer: an earlier due time replaces a later one, a later one waits for the earlier run. A due time that is
+    /// long past means the device slept through it (a sleeping task's clock stands still then): replaced as well.
     private func schedule(after seconds: Double) {
         guard autorun else { return }
-        let due = Date().addingTimeInterval(seconds)
-        if let d = timerDue, d <= due, timer != nil { return }
+        let now = Date()
+        let seconds = max(seconds, holdUntil?.timeIntervalSince(now) ?? 0)
+        let due = now.addingTimeInterval(seconds)
+        if let d = timerDue, d <= due, d > now.addingTimeInterval(-1), timer != nil { return }
         timer?.cancel()
         timerDue = due
         timer = Task { @MainActor [weak self] in
@@ -328,6 +422,7 @@ enum PushOutcome: Equatable {
         repeat {
             again = false
             do {
+                holdUntil = nil
                 try await pass()
                 if missing.isEmpty { backoff = 0 }
             } catch let e as CloudError {
@@ -344,18 +439,26 @@ enum PushOutcome: Equatable {
             schedule(after: backoff)
         }
         running = false
+        if failure == nil && waiting {
+            // What was held back in this pass: with iCloud full, or a big note still being typed in.
+            if let f = fullUntil, f > Date() { schedule(after: f.timeIntervalSinceNow) }
+            else if let next = typing.keys.compactMap({ typingEnds($0) }).min() { schedule(after: max(next.timeIntervalSinceNow, 0)) }
+        }
         library.store?.syncChanged()
         onRunEnded?(failure)
-        let waiting = waiters
-        waiters = []
-        for w in waiting { w.resume(returning: failure) }
+        let all = waiters
+        waiters = [:]
+        for w in all.values { w.resume(returning: failure) }
         return failure
     }
 
     private func pass() async throws {
         guard started else { return }
         guard !paused else { throw CloudError.notAuthenticated }
-        switch await db.account() {
+        // Asked again when the account changed while the question was under way: the old answer is no answer.
+        var state: CloudAccount, notices: Int
+        repeat { notices = accountNotices; state = await db.account() } while notices != accountNotices
+        switch state {
         case .available(let id):
             if let userID, userID != id { startOver() }
             userID = id
@@ -401,8 +504,13 @@ enum PushOutcome: Equatable {
             backoff = min(max(backoff * 2, 5), 300)
             schedule(after: backoff)
         case .retryAfter(let s):
+            holdUntil = Date().addingTimeInterval(max(s, 1))
             schedule(after: max(s, 1))
+        case .network:
+            backoff = min(max(backoff * 2, 10), 300)
+            schedule(after: backoff)
         case .quotaExceeded:
+            fullUntil = Date().addingTimeInterval(600)
             schedule(after: 600)
         case .limitExceeded, .other:
             backoff = min(max(backoff * 2, 5), 300)
@@ -413,9 +521,10 @@ enum PushOutcome: Equatable {
     /// The zone or the account is new: nothing on the server is known, and every note here goes up.
     private func startOver() {
         token = nil; metas = [:]; tags = [:]; zoneReady = false; subscribed = false; deletes = []
+        sentNew = []; sentDeletes = []; missing = []; dirtyText = []; dirtyFields = [:]
         for id in bases.keys { library.store?.baseChanged(id) }
         bases = [:]
-        for n in library.notes { dirtyText.insert(n.id); dirtyFields.insert(n.id) }
+        for n in library.notes { dirtyText.insert(n.id); dirtyFields[n.id] = .all }
         fetchWanted = true
     }
 
@@ -427,6 +536,7 @@ enum PushOutcome: Equatable {
             do { page = try await db.fetchChanges(since: token) }
             catch CloudError.tokenExpired { token = nil; continue }
             for r in page.changed { await receive(r) }
+            missing.formUnion(page.unread)
             try await receiveDeletions(page.deleted.filter { id in !page.changed.contains { $0.id == id } })
             token = page.token
             library.store?.syncChanged()
@@ -436,7 +546,7 @@ enum PushOutcome: Equatable {
 
     private func fetchMissing(_ batch: Set<UUID>) async throws {
         let ids = Array(batch)
-        let found = try await db.fetch(ids)
+        let (found, unread) = try await fetchAll(ids)
         // An id with no record is dropped; a record whose text still does not come stays in `missing` for a retry.
         for id in ids {
             if let r = found[id] {
@@ -444,10 +554,20 @@ enum PushOutcome: Equatable {
                     missing.remove(id)
                     await receive(r)
                 }
-            } else {
+            } else if !unread.contains(id) {
                 missing.remove(id)
             }
         }
+    }
+
+    /// `fetch` in pieces: CloudKit refuses a request for more than 400 records (limitExceeded).
+    private func fetchAll(_ ids: [UUID]) async throws -> (notes: [UUID: CloudNote], unread: Set<UUID>) {
+        var out: [UUID: CloudNote] = [:], unread: Set<UUID> = []
+        for at in stride(from: 0, to: ids.count, by: 200) {
+            let r = try await db.fetch(Array(ids[at..<min(at + 200, ids.count)]))
+            out.merge(r.notes) { a, _ in a }; unread.formUnion(r.unread)
+        }
+        return (out, unread)
     }
 
     /// A record from the server: a new note, a change to one, or this device's own upload coming back.
@@ -460,6 +580,8 @@ enum PushOutcome: Equatable {
             missing.insert(r.id)
             return
         }
+        // Not under a character being composed (an accent, Pinyin): the marked range would be left on other text.
+        for _ in 0..<100 where library.note(id: r.id).map(library.composing) == true { try? await Task.sleep(nanoseconds: 200_000_000) }
         let position = Sync.sane(r.position), created = Sync.sane(r.created), modified = Sync.sane(r.modified)
         if let n = library.note(id: r.id) {
             let local = n.textSnapshot
@@ -475,10 +597,11 @@ enum PushOutcome: Equatable {
             // Advance metas/tags only once any async merge succeeded and the note is still in the library: updating
             // tags before an off-thread merge let a delete mid-merge pass upload()'s tag check and erase remote edits.
             metas[r.id] = r.meta; tags[r.id] = r.tag
-            let fieldsDirty = dirtyFields.contains(r.id)
-            if !fieldsDirty {
-                if library.updateRemote(n, title: r.title, renamed: r.renamed, created: created, modified: nil, position: position,
-                                        pinned: r.pinned) {
+            let mine = dirtyFields[r.id] ?? []
+            if mine != .all {
+                let named = !mine.contains(.title)
+                if library.updateRemote(n, title: named ? r.title : nil, renamed: named ? r.renamed : nil, created: created, modified: nil,
+                                        position: mine.contains(.position) ? nil : position, pinned: mine.contains(.pinned) ? nil : r.pinned) {
                     remoteChanges += 1
                 }
             }
@@ -493,7 +616,7 @@ enum PushOutcome: Equatable {
                 // The same text (this device's own upload coming back, or the same edit made on both).
                 clearText(r.id)
             }
-            if !fieldsDirty && !dirtyText.contains(r.id) {
+            if mine.isEmpty && !dirtyText.contains(r.id) {
                 if library.updateRemote(n, title: nil, renamed: nil, created: nil, modified: modified, position: nil) {
                     remoteChanges += 1
                 }
@@ -531,12 +654,15 @@ enum PushOutcome: Equatable {
 
     /// A note gone for good: nothing of it waits to go up.
     private func forgetPending(_ id: UUID) {
-        dirtyText.remove(id); dirtyFields.remove(id)
-        if bases.removeValue(forKey: id) != nil { library.store?.baseChanged(id) }
+        clearText(id); dirtyFields[id] = nil
     }
 
     private func clearText(_ id: UUID) {
-        dirtyText.remove(id)
+        dirtyText.remove(id); typing[id] = nil
+        dropBase(id)
+    }
+
+    private func dropBase(_ id: UUID) {
         if bases.removeValue(forKey: id) != nil { library.store?.baseChanged(id) }
     }
 
@@ -545,7 +671,9 @@ enum PushOutcome: Equatable {
     /// for: if it is there after all, it is taken as a change; only a record truly gone takes the note with it.
     private func receiveDeletions(_ ids: [UUID]) async throws {
         let held = ids.filter { library.note(id: $0) != nil }
-        let current = held.isEmpty ? [:] : try await db.fetch(held)
+        let (current, unread) = try await fetchAll(held)
+        // Not known whether they are gone: the page is fetched again (its token is not taken).
+        guard unread.isEmpty else { throw CloudError.network }
         for id in ids {
             if let r = current[id] {
                 if r.text != nil { await receive(r) } else { missing.insert(id) }
@@ -558,11 +686,11 @@ enum PushOutcome: Equatable {
     func receiveDeletion(_ id: UUID) {
         deletes.remove(id)
         metas[id] = nil; tags[id] = nil
-        guard let n = library.note(id: id) else { return }
-        if dirtyText.contains(id) || dirtyFields.contains(id) {
+        guard let n = library.note(id: id) else { forgetPending(id); return }
+        if dirtyText.contains(id) || dirtyFields[id] != nil {
             // Changed here meanwhile: kept, and goes up again as a new record.
-            dirtyText.insert(id); dirtyFields.insert(id)
-            if bases.removeValue(forKey: id) != nil { library.store?.baseChanged(id) }
+            dirtyText.insert(id); dirtyFields[id] = .all
+            dropBase(id)
             schedule(after: delay)
         } else {
             library.removeRemote(n)
@@ -590,12 +718,26 @@ enum PushOutcome: Equatable {
 
     // MARK: up
 
+    /// When a big note being typed in may go up; nil: at once.
+    private func typingEnds(_ id: UUID) -> Date? {
+        guard autorun, let t = typing[id] else { return nil }
+        let end = min(t.last.addingTimeInterval(bigDelay), t.first.addingTimeInterval(bigDelayMost))
+        return end > Date() ? end : nil
+    }
+
+    /// The bytes of a text as UTF-8. `lengthOfBytes` answers 0 for a text with half a surrogate pair.
+    nonisolated static func bytes(_ t: NSString) -> Int {
+        let n = t.lengthOfBytes(using: String.Encoding.utf8.rawValue)
+        return n > 0 || t.length == 0 ? n : Store.utf8(t).count
+    }
+
     private func upload() async throws {
         var batchLimit = 200
         while true {
             // A note whose newer server text has not come down yet waits: sending now could overwrite it unmerged.
-            let ids = Array(dirtyText.union(dirtyFields)).filter { library.note(id: $0) != nil && !missing.contains($0) }
-            let dels = Array(deletes)
+            let full = fullUntil.map { $0 > Date() } ?? false
+            let ids = full ? [] : Array(dirtyText.union(dirtyFields.keys)).filter { library.note(id: $0) != nil && !missing.contains($0) && typingEnds($0) == nil }
+            let dels = deletes.filter { !missing.contains($0) }
             if ids.isEmpty && dels.isEmpty { return }
             // Batches by count and by the bytes of the texts inside the records.
             var batch: [CloudNote] = [], sent: [UUID: (edits: Int, text: NSString?)] = [:], bytes = 0
@@ -603,32 +745,43 @@ enum PushOutcome: Equatable {
                 guard let n = library.note(id: id) else { continue }
                 // The text goes when it changed or the record is new; a rename alone sends only the fields.
                 let text = dirtyText.contains(id) || metas[id] == nil ? n.textSnapshot : nil
-                let size = text.map { $0.length * 3 <= Sync.inlineLimit ? $0.length * 3 : $0.lengthOfBytes(using: String.Encoding.utf8.rawValue) } ?? 0
+                let size = text.map { $0.length * 3 <= Sync.inlineLimit ? $0.length * 3 : Sync.bytes($0) } ?? 0
                 let inline = size <= Sync.inlineLimit ? size : 0
                 if !batch.isEmpty && (batch.count >= batchLimit || bytes + inline > 1_500_000) { break }
                 bytes += inline
                 batch.append(CloudNote(id: id, title: n.title, created: n.created, modified: n.modified, position: n.position,
                                        renamed: n.renamed, pinned: n.pinned, text: text, meta: metas[id], tag: tags[id]))
                 sent[id] = (edits[id, default: 0], text)
+                if metas[id] == nil { sentNew.insert(id) }
             }
+            var unknown = false
             var delBatch = Array(dels.prefix(max(0, batchLimit - batch.count)))
             if !delBatch.isEmpty {
                 // CloudKit deletes whatever version the server has. A record changed on another device since this one
                 // last saw it is not deleted: the change wins and the note comes back here with it (receive). One
                 // gone already needs no delete.
-                let current = try await db.fetch(delBatch)
-                var keep: [UUID] = []
-                for id in delBatch {
-                    guard deletes.contains(id) else { continue }
-                    guard let r = current[id] else { deletes.remove(id); metas[id] = nil; tags[id] = nil; continue }
-                    if r.tag != tags[id] {
+                let (current, unread) = try await db.fetchTags(delBatch)
+                var keep: [UUID] = [], changed: [UUID] = []
+                for id in delBatch where deletes.contains(id) {
+                    if unread.contains(id) { unknown = true; continue }   // asked again at the next pass
+                    guard let tag = current[id] else { deletes.remove(id); metas[id] = nil; tags[id] = nil; forgetPending(id); continue }
+                    // No tag here: this device's own first upload, whose answer was lost.
+                    if tags[id] == nil || tag == tags[id] { keep.append(id) } else { changed.append(id) }
+                }
+                if !changed.isEmpty {
+                    let (records, _) = try await db.fetch(changed)
+                    for id in changed where deletes.contains(id) {
                         // Changed elsewhere: comes back; not yet, and not deleted either, while its text is missing.
-                        if r.text != nil { await receive(r) } else { missing.insert(id) }
-                    } else {
-                        keep.append(id)
+                        if let r = records[id], r.text != nil { await receive(r) } else { missing.insert(id) }
                     }
                 }
-                delBatch = keep
+                delBatch = keep.filter { deletes.contains($0) }   // an undo may have come during the questions
+                sentDeletes.formUnion(delBatch)
+            }
+            if batch.isEmpty && delBatch.isEmpty {
+                // Every delete asked about was gone already, came back, or waits for its record.
+                if unknown { throw CloudError.network }
+                continue
             }
             let result: (saved: [UUID: SaveOutcome], deleted: [UUID: CloudError?])
             do {
@@ -644,23 +797,28 @@ enum PushOutcome: Equatable {
                 case .saved(let meta, let tag):
                     progress = true
                     metas[id] = meta; tags[id] = tag
+                    sentNew.remove(id)
+                    // Deleted, or left empty, while its first upload travelled: its delete goes next.
+                    if library.note(id: id) == nil { deletes.insert(id) }
                     guard let s = sent[id] else { continue }
                     if edits[id, default: 0] == s.edits {
-                        dirtyText.remove(id); dirtyFields.remove(id)
-                        if bases.removeValue(forKey: id) != nil { library.store?.baseChanged(id) }
+                        forgetPending(id)
                     } else if let t = s.text {
                         // Edited while it travelled: what went is now the base, the rest goes next.
                         bases[id] = t; library.store?.baseChanged(id)
                     }
                 case .conflict(let server):
                     progress = true
+                    sentNew.remove(id)
+                    // Its own text and fields that wait stay marked; what the server has newer is taken. With the text
+                    // missing nothing is taken yet, so nothing may be marked either.
                     await receive(server)
-                    dirtyFields.insert(id)
                     if !dirtyText.contains(id), let n = library.note(id: id), let t = server.text, !n.textSnapshot.isEqual(to: t as String) { dirtyText.insert(id) }
                 case .gone:
                     progress = true
                     metas[id] = nil; tags[id] = nil
-                    if bases.removeValue(forKey: id) != nil { library.store?.baseChanged(id) }
+                    dropBase(id)
+                    if library.note(id: id) != nil { dirtyText.insert(id); dirtyFields[id] = .all }
                 case .failed(let e):
                     if e == .zoneNotFound { throw e }
                     firstError = firstError ?? e
@@ -672,12 +830,21 @@ enum PushOutcome: Equatable {
                     firstError = firstError ?? error
                 } else {
                     progress = true
-                    deletes.remove(id)
-                    forgetPending(id)
+                    sentDeletes.remove(id); sentNew.remove(id)
+                    metas[id] = nil; tags[id] = nil
+                    fullUntil = nil   // there is room again
+                    if deletes.remove(id) == nil, library.note(id: id) != nil {
+                        // Undone while the delete travelled: the record is gone, the note goes up as a new one.
+                        dropBase(id)
+                        dirtyText.insert(id); dirtyFields[id] = .all
+                    } else {
+                        forgetPending(id)
+                    }
                 }
             }
             library.store?.syncChanged()
             if let firstError { throw firstError }
+            if unknown { throw CloudError.network }
             if !progress { return }
         }
     }
@@ -694,14 +861,22 @@ enum PushOutcome: Equatable {
         var zoneReady: Bool
         var subscribed: Bool
         var userID: String?
+        // Since 0.10; a state written before has neither (then every field of a marked note is marked).
+        var fields: [String: Int]?
+        var missing: [String]?
     }
 
+    /// The same bytes for the same state (sorted), so the store can tell that nothing changed.
     func syncStateData() -> Data {
+        func ids(_ a: some Sequence<UUID>) -> [String] { a.map(\.uuidString).sorted() }
         let s = State(token: token, metas: Dictionary(uniqueKeysWithValues: metas.map { ($0.key.uuidString, $0.value) }),
                       tags: Dictionary(uniqueKeysWithValues: tags.map { ($0.key.uuidString, $0.value) }),
-                      dirtyText: dirtyText.map(\.uuidString), dirtyFields: dirtyFields.map(\.uuidString),
-                      deletes: deletes.map(\.uuidString), zoneReady: zoneReady, subscribed: subscribed, userID: userID)
-        return (try? JSONEncoder().encode(s)) ?? Data()
+                      dirtyText: ids(dirtyText), dirtyFields: ids(dirtyFields.keys),
+                      deletes: ids(deletes), zoneReady: zoneReady, subscribed: subscribed, userID: userID,
+                      fields: Dictionary(uniqueKeysWithValues: dirtyFields.map { ($0.key.uuidString, $0.value.rawValue) }), missing: ids(missing))
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys
+        return (try? e.encode(s)) ?? Data()
     }
 
     private func restore(_ data: Data) {
@@ -711,7 +886,8 @@ enum PushOutcome: Equatable {
         token = s.token
         metas = Dictionary(s.metas.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } }, uniquingKeysWith: { a, _ in a })
         tags = Dictionary(s.tags.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } }, uniquingKeysWith: { a, _ in a })
-        dirtyText = ids(s.dirtyText); dirtyFields = ids(s.dirtyFields); deletes = ids(s.deletes)
+        dirtyText = ids(s.dirtyText); deletes = ids(s.deletes); missing = ids(s.missing ?? [])
+        for id in ids(s.dirtyFields) { dirtyFields[id] = s.fields?[id.uuidString].map(Fields.init(rawValue:)) ?? .all }
         zoneReady = s.zoneReady; subscribed = s.subscribed; userID = s.userID
     }
 
@@ -781,8 +957,11 @@ final class CloudKitDatabase: CloudDatabase, @unchecked Sendable {
         do {
             let r = try await database.recordZoneChanges(inZoneWith: zoneID, since: t)
             var out = ZoneChanges()
-            for (_, result) in r.modificationResultsByID {
-                if case .success(let m) = result, let n = Self.note(m.record) { out.changed.append(n) }
+            for (rid, result) in r.modificationResultsByID {
+                switch result {
+                case .success(let m): if let n = Self.note(m.record) { out.changed.append(n) }
+                case .failure: if let id = UUID(uuidString: rid.recordName) { out.unread.append(id) }
+                }
             }
             out.deleted = r.deletions.compactMap { UUID(uuidString: $0.recordID.recordName) }
             out.token = try? NSKeyedArchiver.archivedData(withRootObject: r.changeToken, requiringSecureCoding: true)   // nosemgrep (CloudKit's server change token, not a secret)
@@ -793,23 +972,42 @@ final class CloudKitDatabase: CloudDatabase, @unchecked Sendable {
         }
     }
 
-    func fetch(_ ids: [UUID]) async throws -> [UUID: CloudNote] {
+    func fetch(_ ids: [UUID]) async throws -> (notes: [UUID: CloudNote], unread: Set<UUID>) {
+        let (records, unread) = try await records(ids, keys: nil)
+        return (records.compactMapValues(Self.note), unread)
+    }
+
+    func fetchTags(_ ids: [UUID]) async throws -> (tags: [UUID: String?], unread: Set<UUID>) {
+        let (records, unread) = try await records(ids, keys: [])
+        return (records.mapValues { $0.recordChangeTag }, unread)
+    }
+
+    private func records(_ ids: [UUID], keys: [CKRecord.FieldKey]?) async throws -> ([UUID: CKRecord], Set<UUID>) {
         do {
-            let r = try await database.records(for: ids.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) })
-            var out: [UUID: CloudNote] = [:]
-            for (_, result) in r { if case .success(let rec) = result, let n = Self.note(rec) { out[n.id] = n } }
-            return out
+            let r = try await database.records(for: ids.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) }, desiredKeys: keys)
+            var out: [UUID: CKRecord] = [:], unread: Set<UUID> = []
+            for (rid, result) in r {
+                guard let id = UUID(uuidString: rid.recordName) else { continue }
+                switch result {
+                case .success(let rec): out[id] = rec
+                case .failure(let e):
+                    let code = (e as? CKError)?.code
+                    if code == .zoneNotFound || code == .userDeletedZone { throw e }
+                    if code != .unknownItem { unread.insert(id) }   // only «no such record» means gone
+                }
+            }
+            return (out, unread)
         } catch {
             throw Self.map(error)
         }
     }
 
     func modify(save: [CloudNote], delete: [UUID]) async throws -> (saved: [UUID: SaveOutcome], deleted: [UUID: CloudError?]) {
-        var files: [URL] = []
+        var files: [URL] = [], unsent: [UUID] = []
         defer { for f in files { try? FileManager.default.removeItem(at: f) } }
         var records: [CKRecord] = []
         for n in save {
-            let (rec, file) = record(n)
+            guard let (rec, file) = record(n) else { unsent.append(n.id); continue }
             records.append(rec)
             if let file { files.append(file) }
         }
@@ -817,6 +1015,7 @@ final class CloudKitDatabase: CloudDatabase, @unchecked Sendable {
             let r = try await database.modifyRecords(saving: records, deleting: delete.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) },
                                                      savePolicy: .ifServerRecordUnchanged, atomically: false)
             var saved: [UUID: SaveOutcome] = [:], deleted: [UUID: CloudError?] = [:]
+            for id in unsent { saved[id] = .failed(.other("no room for the upload's file")) }
             for (rid, result) in r.saveResults {
                 guard let id = UUID(uuidString: rid.recordName) else { continue }
                 switch result {
@@ -841,7 +1040,21 @@ final class CloudKitDatabase: CloudDatabase, @unchecked Sendable {
         }
     }
 
-    private func record(_ n: CloudNote) -> (CKRecord, URL?) {
+    /// Upload files a run that was killed left behind: the text of a note, perhaps of one deleted since.
+    static func removeLeftFiles() {
+        let fm = FileManager.default, dir = fm.temporaryDirectory
+        for f in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
+            // merum-<UUID>-<UUID>.txt, nothing else.
+            let name = (f as NSString).deletingPathExtension
+            guard f.hasSuffix(".txt"), name.hasPrefix("merum-"), name.count == 6 + 36 + 1 + 36,
+                  UUID(uuidString: String(name.dropFirst(6).prefix(36))) != nil, UUID(uuidString: String(name.suffix(36))) != nil else { continue }
+            try? fm.removeItem(at: dir.appendingPathComponent(f))
+        }
+    }
+
+    /// nil: a big text's file could not be written. Its old file must not stay in the record beside a newer text
+    /// (readers take the file), so nothing of it goes this time.
+    private func record(_ n: CloudNote) -> (CKRecord, URL?)? {
         let rec: CKRecord
         if let meta = n.meta, let coder = try? NSKeyedUnarchiver(forReadingFrom: meta), let r = CKRecord(coder: coder) {
             coder.finishDecoding()
@@ -857,20 +1070,17 @@ final class CloudKitDatabase: CloudDatabase, @unchecked Sendable {
         rec["pinned"] = (n.pinned ? 1 : 0) as NSNumber
         var file: URL?
         guard let text = n.text else { return (rec, nil) }
-        let small = text.length * 3 <= Sync.inlineLimit || text.lengthOfBytes(using: String.Encoding.utf8.rawValue) <= Sync.inlineLimit
+        let small = text.length * 3 <= Sync.inlineLimit || Sync.bytes(text) <= Sync.inlineLimit
         if small {
             rec["text"] = text
             rec["textAsset"] = nil
         } else {
             // The asset's file lives only until the upload ends (removed in modify).
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("merum-\(n.id.uuidString)-\(UUID().uuidString).txt")
-            if (try? Store.utf8(text).write(to: url)) != nil {
-                rec["text"] = "" as NSString
-                rec["textAsset"] = CKAsset(fileURL: url)
-                file = url
-            } else {
-                rec["text"] = text
-            }
+            guard (try? Store.utf8(text).write(to: url)) != nil else { try? FileManager.default.removeItem(at: url); return nil }
+            rec["text"] = "" as NSString
+            rec["textAsset"] = CKAsset(fileURL: url)
+            file = url
         }
         return (rec, file)
     }
@@ -915,7 +1125,9 @@ final class CloudKitDatabase: CloudDatabase, @unchecked Sendable {
         case .notAuthenticated: return .notAuthenticated
         case .quotaExceeded: return .quotaExceeded
         case .limitExceeded: return .limitExceeded
-        case .requestRateLimited, .zoneBusy, .serviceUnavailable, .networkFailure, .networkUnavailable, .serverResponseLost:
+        case .networkFailure, .networkUnavailable, .serverResponseLost:
+            return e.retryAfterSeconds.map { .retryAfter($0) } ?? .network
+        case .requestRateLimited, .zoneBusy, .serviceUnavailable:
             return .retryAfter(e.retryAfterSeconds ?? 10)
         case .partialFailure:
             // A whole-zone error inside: the zone is gone.
@@ -924,6 +1136,19 @@ final class CloudKitDatabase: CloudDatabase, @unchecked Sendable {
         default: return .other("\(e.code.rawValue)")
         }
     }
+}
+
+/// A build without the iCloud entitlement on a folder another build syncs (./build beside the released app): no
+/// account, ever, so nothing goes anywhere, but every edit and delete is marked in sync.json with its base, and the
+/// build that does sync sends and merges them. Without it such edits looked synced and were later replaced.
+final class NoCloud: CloudDatabase {
+    func account() async -> CloudAccount { .none }
+    func ensureZone() async throws {}
+    func ensureSubscription() async throws {}
+    func fetchChanges(since token: Data?) async throws -> ZoneChanges { ZoneChanges() }
+    func fetch(_ ids: [UUID]) async throws -> (notes: [UUID: CloudNote], unread: Set<UUID>) { ([:], Set(ids)) }
+    func fetchTags(_ ids: [UUID]) async throws -> (tags: [UUID: String?], unread: Set<UUID>) { ([:], Set(ids)) }
+    func modify(save: [CloudNote], delete: [UUID]) async throws -> (saved: [UUID: SaveOutcome], deleted: [UUID: CloudError?]) { ([:], [:]) }
 }
 
 // MARK: settings

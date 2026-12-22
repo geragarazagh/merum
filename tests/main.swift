@@ -835,6 +835,14 @@ final class FakeServer: @unchecked Sendable {
     /// Deletions the next fetch reports although the records are there (a stale tombstone, a record made again).
     var staleDeletions: [UUID] = []
     var modifies = 0, savedTexts = 0
+    /// Records whose reading fails with an error of their own.
+    var unreadable: Set<UUID> = []
+    /// What `fetch` was asked for, whole records.
+    var fetched: [[UUID]] = []
+    /// Run once while the next modify is on its way: before the server takes it, and after (its answer still travelling).
+    var beforeModify: (@MainActor () -> Void)?, afterModify: (@MainActor () -> Void)?
+    /// The next modify is done but its answer is lost.
+    var loseAnswer = false
 
     func bump(_ id: UUID) { seq += 1; log.append((seq, id)) }
 }
@@ -872,17 +880,25 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         return out
     }
 
-    func fetch(_ ids: [UUID]) async throws -> [UUID: CloudNote] {
+    func fetch(_ ids: [UUID]) async throws -> (notes: [UUID: CloudNote], unread: Set<UUID>) {
+        server.fetched.append(ids)
+        if ids.count > 400 { throw CloudError.limitExceeded }
         var out: [UUID: CloudNote] = [:]
-        for id in ids {
+        for id in ids where !server.unreadable.contains(id) {
             out[id] = server.records[id]
             if let t = out[id]?.text, t.length > server.assetLimit { out[id]?.text = nil }
         }
-        return out
+        return (out, server.unreadable.intersection(ids))
+    }
+
+    func fetchTags(_ ids: [UUID]) async throws -> (tags: [UUID: String?], unread: Set<UUID>) {
+        let found = ids.filter { !server.unreadable.contains($0) }.compactMap { server.records[$0] }
+        return (Dictionary(uniqueKeysWithValues: found.map { ($0.id, $0.tag) }), server.unreadable.intersection(ids))
     }
 
     func modify(save: [CloudNote], delete: [UUID]) async throws -> (saved: [UUID: SaveOutcome], deleted: [UUID: CloudError?]) {
         server.modifies += 1
+        if let f = server.beforeModify { server.beforeModify = nil; await f() }
         if !server.failModify.isEmpty { throw server.failModify.removeFirst() }
         guard server.zone else { throw CloudError.zoneNotFound }
         var saved: [UUID: SaveOutcome] = [:], deleted: [UUID: CloudError?] = [:]
@@ -922,6 +938,8 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
             if server.records.removeValue(forKey: id) != nil { server.bump(id) }
             deleted[id] = .some(nil)
         }
+        if let f = server.afterModify { server.afterModify = nil; await f() }
+        if server.loseAnswer { server.loseAnswer = false; throw CloudError.network }
         return (saved, deleted)
     }
 }
@@ -1581,12 +1599,243 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         check((server.records[n.id]?.text as String?)?.hasSuffix("REMOTE_EDIT") == true, "server keeps A's edit")
         check(b.lib.note(id: n.id)?.text.hasSuffix("REMOTE_EDIT") == true, "A's edit restored locally")
     }
+
+    // MARK: the review of 2026-12-22, each case as it lost or brought back a text
+
+    await agroup("Sync: undo of a delete while the delete travels, or after its answer was lost") {
+        for lost in [false, true] {
+            let server = FakeServer()
+            let a = Device(server), b = Device(server)
+            let n = a.lib.newNote(); edit(a.lib, n, NSRange(location: 0, length: 0), "precious"); endEvent()
+            await settle([a, b])
+            a.lib.delete([n])
+            if lost { server.loseAnswer = true } else { server.afterModify = { a.lib.restore([n]) } }
+            await a.run()
+            if lost { eq(server.records.count, 0); a.lib.restore([n]) }
+            edit(a.lib, n, NSRange(location: 8, length: 0), " text")
+            await settle([a, b])
+            eq(a.lib.notes.map(\.text), ["precious text"], "lost \(lost)"); eq(b.lib.notes.map(\.text), ["precious text"], "lost \(lost)")
+            check(a.sync.idle)
+        }
+    }
+
+    await agroup("Sync: a new note deleted while its first upload travels stays deleted") {
+        for lost in [false, true] {
+            let server = FakeServer()
+            let a = Device(server), b = Device(server)
+            let n = a.lib.newNote(); edit(a.lib, n, NSRange(location: 0, length: 0), "secret")
+            if lost { server.loseAnswer = true } else { server.afterModify = { a.lib.delete([n]) } }
+            await a.run()
+            if lost { a.lib.delete([n]) }
+            await settle([a, b])
+            eq(a.lib.notes.count, 0); eq(b.lib.notes.count, 0); eq(server.records.count, 0); check(a.sync.idle)
+            // ⌘N left empty at once.
+            let e = a.lib.newNote()
+            server.afterModify = { a.lib.leave(e) }
+            await a.run(); await settle([a, b])
+            eq(server.records.count, 0); eq(b.lib.notes.count, 0)
+            // Undone meanwhile: it stays.
+            let u = a.lib.newNote(); edit(a.lib, u, NSRange(location: 0, length: 0), "back")
+            server.afterModify = { a.lib.delete([u]); a.lib.restore([u]) }
+            await a.run(); await settle([a, b])
+            eq(b.lib.notes.map(\.text), ["back"])
+        }
+    }
+
+    await agroup("Sync: a rename there and a pin here both stay, a big note's too") {
+        for big in [false, true] {
+            let server = FakeServer()
+            if big { server.conflictAssetLimit = 3 }
+            let a = Device(server), b = Device(server)
+            let n = a.lib.newNote(); edit(a.lib, n, NSRange(location: 0, length: 0), "some text")
+            await settle([a, b])
+            let nb = b.lib.notes[0]
+            b.lib.rename(nb, to: "Shared"); a.lib.pin([n], true)
+            if big { edit(a.lib, n, NSRange(location: 0, length: 0), "x") }
+            await b.run(); await a.run()   // a has not fetched: a conflict
+            await settle([a, b])
+            for d in [a, b] { eq(d.lib.notes[0].title, "Shared"); eq(d.lib.notes[0].pinned, true) }
+        }
+    }
+
+    await agroup("Sync: a deleted note leaves no text behind; a big one is not fetched to be deleted") {
+        let d1 = tempDir()
+        let server = FakeServer()
+        let a = Device(server, dir: d1), b = Device(server)
+        let n = a.lib.newNote(); edit(a.lib, n, NSRange(location: 0, length: 0), "my secret")
+        await settle([a, b])
+        edit(a.lib, n, NSRange(location: 0, length: 0), "x"); a.lib.flush()
+        check(FileManager.default.fileExists(atPath: d1.appendingPathComponent("Base/\(n.id.uuidString).txt").path))
+        a.lib.delete([n]); b.lib.delete(b.lib.notes); await b.run()
+        await settle([a, b]); a.lib.flush()
+        eq((try? FileManager.default.contentsOfDirectory(atPath: d1.appendingPathComponent("Base").path)) ?? [], []); check(a.sync.idle)
+        let m = a.lib.newNote(); edit(a.lib, m, NSRange(location: 0, length: 0), "big"); await settle([a, b])
+        server.fetched = []
+        a.lib.delete([m]); await a.run()
+        eq(server.fetched.count, 0, "only its tag is asked for"); eq(server.records.count, 0)
+    }
+
+    await agroup("Sync: a record that cannot be read is not a deleted one; hundreds at once") {
+        let server = FakeServer()
+        let a = Device(server), b = Device(server)
+        let n = a.lib.newNote(); edit(a.lib, n, NSRange(location: 0, length: 0), "kept"); await settle([a, b])
+        server.unreadable = [n.id]
+        a.lib.delete([n]); await a.run()
+        eq(server.records.count, 1); check(!a.sync.idle, "the delete waits")
+        server.unreadable = []
+        await settle([a, b]); eq(server.records.count, 0); eq(b.lib.notes.count, 0)
+        for _ in 0..<450 { a.lib.newNote() }
+        await settle([a, b]); eq(b.lib.notes.count, 450)
+        a.lib.delete(a.lib.notes); await settle([a, b])
+        eq(b.lib.notes.count, 0); eq(server.records.count, 0)
+    }
+
+    await agroup("Sync: killed between the text and sync.json, the edit still goes up and merges") {
+        let d1 = tempDir()
+        let server = FakeServer()
+        var a: Device? = Device(server, dir: d1)
+        let b = Device(server)
+        let n = a!.lib.newNote(); edit(a!.lib, n, NSRange(location: 0, length: 0), "one\ntwo\nthree\n")
+        await settle([a!, b]); a!.lib.flush()
+        let before = try! Data(contentsOf: d1.appendingPathComponent("sync.json"))
+        edit(a!.lib, n, NSRange(location: 0, length: 3), "ONE"); a!.lib.flush()
+        try! before.write(to: d1.appendingPathComponent("sync.json"))   // as if the app had died before writing it
+        a = nil
+        edit(b.lib, b.lib.notes[0], NSRange(location: 8, length: 5), "THREE"); await b.run()
+        let c = Device(server, dir: d1)
+        await settle([c, b])
+        eq(c.lib.notes.map(\.text), ["ONE\ntwo\nTHREE\n"]); eq(b.lib.notes.map(\.text), ["ONE\ntwo\nTHREE\n"])
+    }
+
+    await agroup("Sync: a text file gone or a broken list never overwrites iCloud") {
+        let d1 = tempDir()
+        let server = FakeServer()
+        var a: Device? = Device(server, dir: d1)
+        let b = Device(server)
+        let n = a!.lib.newNote(); edit(a!.lib, n, NSRange(location: 0, length: 0), "whole text"); a!.lib.rename(n, to: "Named")
+        await settle([a!, b])
+        edit(a!.lib, n, NSRange(location: 0, length: 0), "x"); a!.lib.flush(); a = nil
+        try! FileManager.default.removeItem(at: d1.appendingPathComponent("Notes/\(n.id.uuidString).txt"))
+        var c: Device? = Device(server, dir: d1); await settle([c!, b])
+        eq(c!.lib.notes.map(\.text), ["whole text"]); eq(b.lib.notes.map(\.text), ["whole text"])
+        c!.lib.flush(); c = nil
+        try! Data("{broken".utf8).write(to: d1.appendingPathComponent("notes.json"))
+        let e = Device(server, dir: d1)
+        edit(e.lib, e.lib.notes[0], NSRange(location: 0, length: 0), "y ")
+        await settle([e, b])
+        eq(e.lib.notes.map(\.title), ["Named"]); eq(b.lib.notes.map(\.title), ["Named"]); eq(b.lib.notes.map(\.text), ["y whole text"])
+        e.lib.flush()
+        check(try! FileManager.default.contentsOfDirectory(atPath: d1.path).contains { $0.hasPrefix("notes.unreadable") }, "the broken list is set aside")
+    }
+
+    await agroup("Sync: a big note that did not come down comes after a restart; a build without iCloud keeps the marks") {
+        let d1 = tempDir()
+        let server = FakeServer()
+        let b = Device(server)
+        var a: Device? = Device(server, dir: d1)
+        await a!.run()
+        let n = b.lib.newNote(); edit(b.lib, n, NSRange(location: 0, length: 0), "a long text"); await b.run()
+        server.assetLimit = 3
+        a!.sync.fetchNow(); await a!.run(); eq(a!.lib.notes.count, 0); a!.lib.flush(); a = nil
+        server.assetLimit = .max
+        a = Device(server, dir: d1); await a!.run()
+        eq(a!.lib.notes.map(\.text), ["a long text"]); a!.lib.flush(); a = nil
+        // The same folder in a build that has no iCloud.
+        var plain: Library? = Library(store: Store(dir: d1))
+        var none: Sync? = Sync(library: plain!, database: NoCloud()); none!.autorun = false; none!.anyFolder = true; none!.start(); await none!.run()
+        edit(plain!, plain!.notes[0], NSRange(location: 0, length: 0), "here: "); plain!.flush(); none = nil; plain = nil
+        edit(b.lib, n, NSRange(location: n.length, length: 0), ", there"); await b.run()
+        a = Device(server, dir: d1); await settle([a!, b])
+        eq(a!.lib.notes.map(\.text), ["here: a long text, there"]); eq(b.lib.notes.map(\.text), ["here: a long text, there"])
+    }
+
+    await agroup("Store: a failed write is kept, tried again, and never called synced") {
+        let d1 = tempDir(), fm = FileManager.default
+        let server = FakeServer()
+        var a: Device? = Device(server, dir: d1)
+        let n = a!.lib.newNote(); edit(a!.lib, n, NSRange(location: 0, length: 0), "old"); await settle([a!]); a!.lib.flush()
+        let sync = d1.appendingPathComponent("sync.json"), text = d1.appendingPathComponent("Notes/\(n.id.uuidString).txt")
+        let was = try! Data(contentsOf: sync)
+        // As a full disk: nothing can be made in the folder of texts.
+        try! fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: d1.appendingPathComponent("Notes").path)
+        edit(a!.lib, n, NSRange(location: 3, length: 0), " new"); await a!.run(); a!.lib.flush()
+        eq(try! String(contentsOf: text, encoding: .utf8), "old"); eq(try! Data(contentsOf: sync), was, "sync.json waits for the text")
+        try! fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: d1.appendingPathComponent("Notes").path)
+        a!.lib.flush()
+        eq(try! String(contentsOf: text, encoding: .utf8), "old new", "written once there is room"); check(try! Data(contentsOf: sync) != was)
+        // A pass that changes nothing writes nothing.
+        a!.sync.fetchNow(); await a!.run(); a!.lib.flush()   // its own upload comes back, the token moves
+        let stamp = { (try! fm.attributesOfItem(atPath: sync.path)[.systemFileNumber] as! NSNumber).intValue }
+        let inode = stamp()
+        for _ in 0..<3 { a!.sync.fetchNow(); await a!.run(); a!.lib.flush() }
+        eq(stamp(), inode, "sync.json is not written again")
+        a = nil
+    }
+
+    await agroup("Sync: a named wait and a full iCloud are waited out; a big note waits for a pause, not for ever") {
+        let server = FakeServer()
+        let a = Device(server)
+        let n = a.lib.newNote(); edit(a.lib, n, NSRange(location: 0, length: 0), "x"); await a.run()
+        a.sync.autorun = true; a.sync.delay = 0.02; a.sync.pollInterval = 0.05
+        func pause(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        server.failModify = [.retryAfter(1.5)]
+        a.sync.setForeground(true)
+        edit(a.lib, n, NSRange(location: 0, length: 0), "1"); await pause(0.6)
+        let after = server.modifies
+        edit(a.lib, n, NSRange(location: 0, length: 0), "2"); await pause(0.4)
+        eq(server.modifies, after, "neither the poll nor a key cuts the wait short")
+        for _ in 0..<30 where server.records[n.id]?.text != "21x" { await pause(0.1) }
+        eq(server.records[n.id]?.text, "21x", "then it goes")
+        let other = a.lib.newNote(); await pause(0.3)
+        server.failModify = [.quotaExceeded]
+        edit(a.lib, n, NSRange(location: 0, length: 0), "3"); await pause(0.5)
+        let full = server.modifies
+        edit(a.lib, n, NSRange(location: 0, length: 0), "4"); await pause(0.4)
+        eq(server.modifies, full, "no upload while iCloud is full")
+        a.lib.delete([other]); for _ in 0..<30 where server.records[n.id]?.text != "4321x" { await pause(0.1) }
+        eq(server.records[other.id] == nil, true, "a delete goes"); eq(server.records[n.id]?.text, "4321x", "and makes room")
+        a.sync.bigDelay = 0.3; a.sync.bigDelayMost = 1.2
+        let big = String(repeating: "word ", count: 40_000)
+        edit(a.lib, n, NSRange(location: 0, length: 0), big); await pause(0.1)
+        let start = server.savedTexts
+        for _ in 0..<8 { edit(a.lib, n, NSRange(location: 0, length: 0), "k"); await pause(0.08) }
+        eq(server.savedTexts, start, "still typing")
+        for _ in 0..<16 { edit(a.lib, n, NSRange(location: 0, length: 0), "k"); await pause(0.08) }
+        check((1...3).contains(server.savedTexts - start), "gone within the most, not at every key: \(server.savedTexts - start)")
+        edit(a.lib, n, NSRange(location: 0, length: 0), "z")
+        a.sync.setForeground(false)
+        a.sync.bigDelay = 60; edit(a.lib, n, NSRange(location: 0, length: 0), "z")
+        check(await a.sync.sendNow(), "leaving sends at once"); eq(server.records[n.id]?.text?.hasPrefix("zz"), true)
+        a.sync.autorun = false
+    }
+
+    await agroup("Paste: pictures land in the order pasted, and in a note deleted meanwhile") {
+        let server = FakeServer()
+        let a = Device(server), b = Device(server)
+        let n = a.lib.newNote(); edit(a.lib, n, NSRange(location: 0, length: 0), "ab"); await settle([a, b])
+        let at = NSRange(location: 1, length: 0)
+        let p = a.lib.beginPaste(in: n, replacing: at), q = a.lib.beginPaste(in: n, replacing: at), r = a.lib.beginPaste(in: n, replacing: at)
+        a.lib.finishPaste(p, with: "1"); a.lib.finishPaste(r, with: "3"); a.lib.finishPaste(q, with: "2")
+        eq(n.text, "a123b")
+        await settle([a, b])
+        let late = a.lib.beginPaste(in: n, replacing: NSRange(location: 5, length: 0))
+        a.lib.delete([n]); a.lib.finishPaste(late, with: " picture"); a.lib.restore([n])
+        await settle([a, b])
+        eq(b.lib.notes.map(\.text), ["a123b picture"])
+        // Attributes written over the whole paragraph do not move a waiting paste.
+        let o = NotificationCenter.default.addObserver(forName: NSTextStorage.willProcessEditingNotification, object: n.storage, queue: nil) { _ in
+            MainActor.assumeIsolated {
+                a.lib.willSettle(n.storage)
+                n.storage.addAttribute(.foregroundColor, value: NSColor.textColor, range: NSRange(location: 0, length: n.storage.length))
+            }
+        }
+        let w = a.lib.beginPaste(in: n, replacing: NSRange(location: 5, length: 0))
+        edit(a.lib, n, NSRange(location: 0, length: 0), "x")
+        eq(w.range, NSRange(location: 6, length: 0)); a.lib.cancelPaste(w)
+        NotificationCenter.default.removeObserver(o)
+    }
 }
 
-
-// MARK: Paste
-
-/// A picture of text, as a screenshot would be.
 func card(_ text: String, points: CGFloat = 26) -> CGImage {
     let a = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: points), .foregroundColor: NSColor.black])
     let s = a.boundingRect(with: NSSize(width: 4000, height: 4000), options: [.usesLineFragmentOrigin]).size

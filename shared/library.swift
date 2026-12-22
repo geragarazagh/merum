@@ -181,7 +181,7 @@ import UIKit
         let changed = before.filter { $0.0.position != $0.1 }
         guard !changed.isEmpty else { return }
         resort()
-        for (n, _) in changed { store?.noteMetaChanged(n.id); sync?.localFieldsChanged(n) }
+        for (n, _) in changed { store?.noteMetaChanged(n.id); sync?.localFieldsChanged(n, .position) }
         history.registerMoved(changed)
         post(.list)
     }
@@ -198,6 +198,11 @@ import UIKit
         }
         resort()
         sync?.localRestored(back)
+        for n in back {
+            guard let was = landedWhileGone.removeValue(forKey: n.id) else { continue }
+            store?.noteChanged(n.id)
+            sync?.localRestoredChanged(n, was: was)
+        }
         post(.list)
     }
 
@@ -224,13 +229,13 @@ import UIKit
     }
 
     func setPinned(_ list: [Note], _ on: Bool) {
-        for n in list { n.pinned = on; store?.noteMetaChanged(n.id); sync?.localFieldsChanged(n) }
+        for n in list { n.pinned = on; store?.noteMetaChanged(n.id); sync?.localFieldsChanged(n, .pinned) }
         resort()
         post(.list)
     }
 
     func setPositions(_ list: [(Note, Double)]) {
-        for (n, p) in list { n.position = p; store?.noteMetaChanged(n.id); sync?.localFieldsChanged(n) }
+        for (n, p) in list { n.position = p; store?.noteMetaChanged(n.id); sync?.localFieldsChanged(n, .position) }
         resort()
         post(.list)
     }
@@ -311,7 +316,14 @@ import UIKit
     }
     private var fromCloud = false
 
+    /// Whether a character is being composed in the note (an input method's marked text), set by the UI: another
+    /// device's change waits for its end.
+    var composing: (Note) -> Bool = { _ in false }
+
     // MARK: a paste that takes time (a picture read by Vision)
+
+    /// Notes a picture's text landed in while they were deleted, with their text before it (`restore`).
+    private var landedWhileGone: [UUID: NSString] = [:]
 
     /// Pastes waiting for their text.
     private(set) var pastes: [PendingPaste] = []
@@ -342,8 +354,12 @@ import UIKit
             history.willReplace(in: note, range: r, with: text, as: .paste)
         } else {
             history.dropText(of: note)   // its earlier steps would no longer fit the text
+            if landedWhileGone[note.id] == nil { landedWhileGone[note.id] = note.textSnapshot }
         }
+        let later = pastes[i...].filter { $0.note === note && $0.range.location == p.range.location }
         note.storage.replaceCharacters(in: r, with: text)
+        // A paste made later at the same place stands after this one, in the order they were pasted.
+        for q in later { q.follow(r.location + (text as NSString).length) }
         return NSRange(location: r.location, length: (text as NSString).length)
     }
 
@@ -402,9 +418,16 @@ import UIKit
         post(.list)
     }
 
+    /// The edit under way in a storage, told by the UI before it writes attributes into it (willProcessEditing).
+    func willSettle(_ s: NSTextStorage) { settling = (s, s.editedRange, s.changeInLength) }
+    private var settling: (storage: NSTextStorage, range: NSRange, delta: Int)?
+
     private func storageEdited(_ n: Note) {
         guard n.storage.editedMask.contains(.editedCharacters) else { return }
-        for p in pastes where p.note === n { p.shift(n.storage.editedRange, n.storage.changeInLength) }
+        // The characters' own range: the attributes written since (willSettle) widen the storage's to whole paragraphs.
+        let e = settling.flatMap { $0.storage === n.storage ? ($0.range, $0.delta) : nil } ?? (n.storage.editedRange, n.storage.changeInLength)
+        settling = nil
+        for p in pastes where p.note === n { p.shift(e.0, e.1) }
         guard contains(n) else { return }
         store?.noteChanged(n.id)
         guard applying != .remote else { return }
@@ -416,7 +439,7 @@ import UIKit
 
     private func titleChanged(_ n: Note) {
         store?.noteMetaChanged(n.id)
-        sync?.localFieldsChanged(n)
+        sync?.localFieldsChanged(n, .title)
         post(.title(n))
         if sort == .title || sort == .edited { resortIfNeeded() }
     }

@@ -348,6 +348,9 @@ enum Paste {
         self.range = range
     }
 
+    /// An earlier paste landed at this one's place.
+    func follow(_ location: Int) { range = NSRange(location: location, length: 0) }
+
     /// An edit that is done: `edited` is the new text's range, `delta` the change in length.
     func shift(_ edited: NSRange, _ delta: Int) {
         let start = edited.location, oldEnd = edited.location + edited.length - delta

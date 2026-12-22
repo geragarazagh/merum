@@ -9,9 +9,13 @@
 // Writes are debounced (one second after the first change of a burst, so a long run of typing is saved every second),
 // atomic (a whole new file renamed over the old one) and done on a background queue from immutable copies of the texts
 // taken on the main thread (~1 ms per 10 M characters). flush() writes what is pending and waits: on hide, background
-// and quit. Order inside a write, so a crash at any point loses nothing: texts first, then notes.json (which names the
-// notes being removed), then the removed notes' files. On load a text file the list does not name is a note whose list
-// entry never got written and is kept; one the list names as removed is deleted.
+// and quit. Order inside a write, so a crash at any point loses nothing: the bases of new edits first (a base beside
+// a different text is the proof of an edit not yet in iCloud: Sync.start), then the texts, then notes.json (which names
+// the notes being removed), then the removed notes' files, then sync.json, then the bases no longer needed. A write
+// that fails (a full disk) stops there: what it held is marked again and tried again, and sync.json, which would call
+// it saved, waits for it. On load a text file the list does not name is a note whose list entry never got written and
+// is kept; one the list names as removed is deleted. A file that is there but cannot be read is never written over:
+// it is set aside under another name first.
 import Foundation
 #if os(macOS)
 import AppKit
@@ -41,6 +45,8 @@ import UIKit
         var lastOpen: UUID?
         /// Notes the list names whose text file is missing: Sync fetches their text again from iCloud.
         var missingText: [UUID] = []
+        /// Notes whose list entry was lost: their names here are only stand-ins, never worth sending to iCloud.
+        var unnamed: [UUID] = []
         /// The list on disk was broken, incomplete or named notes being removed: it is written again.
         var repaired = false
     }
@@ -53,9 +59,18 @@ import UIKit
     private var timer: DispatchWorkItem?
     private let queue = DispatchQueue(label: "merum.store", qos: .utility)
     private(set) var missingText: [UUID] = []
+    private(set) var unnamed: [UUID] = []
+    /// Files that were there at launch and could not be read: set aside before anything is written in their place.
+    private var unreadable: Set<URL> = []
+    /// The folder's files cannot be read at all yet: an iPhone started by a silent push before its first unlock since a
+    /// restart. Nothing is loaded, written or synced then (ios/app/MerumApp.swift starts again once they can be read).
+    private(set) var locked = false
 
+    /// A test copy («Merum Test.app», TEST=1 ./build) has a folder of its own: opened beside the real one, both would
+    /// write one list, and the last to write would win.
     nonisolated static var defaultDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Merum")
+        let test = Bundle.main.bundleIdentifier?.hasSuffix(".test") == true
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(test ? "Merum Test" : "Merum")
     }
 
     init(dir: URL = Store.defaultDirectory) {
@@ -87,10 +102,15 @@ import UIKit
     }
     private var unwritten: Set<UUID> = []
     func syncChanged() { syncState = true; schedule() }
+    /// Whether this folder has been synced by some build (App: a build without iCloud then keeps the marks for it).
+    var wasSynced: Bool { FileManager.default.fileExists(atPath: syncURL.path) }
+    /// sync.json as last written: a pass that changed nothing writes nothing (every 15 s while the window is shown).
+    private var lastSync: Data?
     func baseChanged(_ id: UUID) { bases.insert(id); schedule() }
 
-    private func schedule() {
+    private func schedule(after delay: TimeInterval? = nil) {
         guard timer == nil else { return }
+        let delay = delay ?? self.delay
         let t = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.write(wait: false) } }
         timer = t
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: t)
@@ -110,8 +130,37 @@ import UIKit
         var sync: Data?
     }
 
+    /// Jobs that failed, from the write queue to the main thread. While one waits here no later job writes sync.json.
+    private final class Failures: @unchecked Sendable {   // both under `lock`
+        private let lock = NSLock()
+        private var jobs: [Job] = []
+        func add(_ j: Job) { lock.lock(); jobs.append(j); lock.unlock() }
+        func take() -> [Job] { lock.lock(); defer { lock.unlock() }; let j = jobs; jobs = []; return j }
+        var any: Bool { lock.lock(); defer { lock.unlock() }; return !jobs.isEmpty }
+    }
+    private let failures = Failures()
+    /// Seconds until a failed write is tried again.
+    var retryDelay: TimeInterval = 10
+
+    /// What a failed job held is marked again; the texts are taken anew when it is written.
+    private func absorbFailures() -> Bool {
+        let jobs = failures.take()
+        for j in jobs {
+            texts.formUnion(j.texts.map(\.0)); bases.formUnion(j.bases.map(\.0))
+            if j.meta != nil { meta = true }
+            for id in j.removals where library?.note(id: id) == nil { removals.insert(id); unwritten.insert(id) }
+            syncState = true; lastSync = nil
+        }
+        return !jobs.isEmpty
+    }
+
+    private func retryFailed() { if absorbFailures() { schedule(after: retryDelay) } }
+
     private func write(wait: Bool) {
         timer?.cancel(); timer = nil
+        guard !locked else { return }
+        if wait { queue.sync {} }   // a write under way may still fail: known before the last one is put together
+        _ = absorbFailures()
         var job = Job()
         if let library {
             job.texts = texts.compactMap { id in library.note(id: id).map { (id, $0.textSnapshot) } }
@@ -119,37 +168,52 @@ import UIKit
         }
         job.removals = Array(removals)
         job.bases = bases.map { ($0, syncSource?.base(for: $0)) }
-        if syncState { job.sync = syncSource?.syncStateData() }
+        if syncState, let d = syncSource?.syncStateData(), d != lastSync { job.sync = d; lastSync = d }
         unwritten.subtract(removals)
         texts = []; removals = []; bases = []; meta = false; syncState = false
-        let run: @Sendable () -> Void = { [dir, notesDir, baseDir, metaURL, syncURL, job] in
+        let aside = unreadable
+        unreadable.subtract(job.texts.map { textURL($0.0) }); if job.meta != nil { unreadable.remove(metaURL) }
+        let run: @Sendable () -> Void = { [dir, notesDir, baseDir, metaURL, syncURL, job, failures] in
             let fm = FileManager.default
-            for d in [dir, notesDir] { try? fm.createDirectory(at: d, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
-            for (id, s) in job.texts {
-                let url = notesDir.appendingPathComponent(id.uuidString + ".txt")
-                try? Store.utf8(s).write(to: url, options: .atomic)
-            }
-            for (id, s) in job.bases {
-                let url = baseDir.appendingPathComponent(id.uuidString + ".txt")
-                if let s {
-                    try? fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
-                    try? Store.utf8(s).write(to: url, options: .atomic)
-                } else {
-                    try? fm.removeItem(at: url)
+            func put(_ d: Data, _ url: URL) throws {
+                if aside.contains(url) {
+                    let kept = url.deletingPathExtension().appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970))")
+                    if fm.fileExists(atPath: url.path) { try fm.moveItem(at: url, to: kept) }
                 }
+                try d.write(to: url, options: .atomic)
             }
-            if let m = job.meta { try? m.write(to: metaURL, options: .atomic) }
-            for id in job.removals { try? fm.removeItem(at: notesDir.appendingPathComponent(id.uuidString + ".txt")) }
-            if let s = job.sync { try? s.write(to: syncURL, options: .atomic) }
+            func text(_ dir: URL, _ id: UUID) -> URL { dir.appendingPathComponent(id.uuidString + ".txt") }
+            do {
+                for d in [dir, notesDir] { try fm.createDirectory(at: d, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
+                for case (let id, let s?) in job.bases {
+                    try fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
+                    try put(Store.utf8(s), text(baseDir, id))
+                }
+                for (id, s) in job.texts { try put(Store.utf8(s), text(notesDir, id)) }
+                if let m = job.meta { try put(m, metaURL) }
+                for id in job.removals { try? fm.removeItem(at: text(notesDir, id)) }
+                if let s = job.sync {
+                    guard !failures.any else { throw CocoaError(.fileWriteUnknown) }
+                    try put(s, syncURL)
+                }
+                for (id, s) in job.bases where s == nil { try? fm.removeItem(at: text(baseDir, id)) }
+            } catch {
+                failures.add(job)
+            }
         }
         if wait { queue.sync(execute: run) } else { queue.async(execute: run) }
+        if wait { retryFailed() } else {
+            queue.async { [failures] in
+                if failures.any { DispatchQueue.main.async { MainActor.assumeIsolated { self.retryFailed() } } }
+            }
+        }
     }
 
     nonisolated static func utf8(_ s: NSString) -> Data {
         s.data(using: String.Encoding.utf8.rawValue) ?? Data((s as String).utf8)
     }
 
-    private func metaData(_ library: Library, removing: Set<UUID>) -> Data {
+    private func metaData(_ library: Library, removing: Set<UUID>) -> Data? {
         // JSONSerialization stops the process on a non-finite number (an Objective-C exception, which try? does not
         // catch): every number is made finite before it gets there.
         func f(_ x: Double) -> Double { x.isFinite ? x : 0 }
@@ -161,7 +225,7 @@ import UIKit
                                    "textSize": library.textSize, "settingsModified": f(library.settingsModified), "notes": list,
                                    "removing": removing.map(\.uuidString)]
         if let open = library.lastOpen { root["lastOpen"] = open.uuidString }
-        return (try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])) ?? Data()
+        return try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
     }
 
     // MARK: loading
@@ -171,7 +235,11 @@ import UIKit
     func load() -> Loaded {
         var out = Loaded()
         let fm = FileManager.default
-        let root = (try? Data(contentsOf: metaURL)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        let list = Self.read(metaURL)
+        if case .denied = list { locked = true; return out }
+        var root: [String: Any] = [:]
+        if case .data(let d) = list, let r = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { root = r }
+        else if case .absent = list {} else { unreadable.insert(metaURL) }
         if let s = root["sort"] as? String, let sort = Library.Sort(rawValue: s) { out.sort = sort }
         if let a = root["ascending"] as? Bool { out.ascending = a }
         if let t = root["textSize"] as? Int { out.textSize = Library.closestTextSize(t) }
@@ -209,13 +277,18 @@ import UIKit
         let slots = Slots(urls.count)
         DispatchQueue.concurrentPerform(iterations: urls.count) { i in
             // Each iteration writes only its own slot in raw buffers (no Swift Array CoW mutation).
-            guard let data = try? Data(contentsOf: urls[i]) else { slots.missing[i] = true; return }
-            slots.texts[i] = Store.decode(data)
+            switch Self.read(urls[i]) {
+            case .data(let d): slots.texts[i] = Store.decode(d)
+            case .absent: slots.missing[i] = true
+            case .denied, .failed: slots.missing[i] = true; slots.bad[i] = true
+            }
         }
         var maxPosition = entries.compactMap(\.position).max() ?? 0
         let now = Date()
         for (i, e) in entries.enumerated() {
             if slots.missing[i] { out.missingText.append(e.id) }
+            if slots.bad[i] { unreadable.insert(urls[i]) }
+            if e.title == nil { out.unnamed.append(e.id) }
             let storage = NSTextStorage(string: (slots.texts[i] ?? "") as String)
             let position: Double
             if let p = e.position { position = p } else { maxPosition += 1; position = maxPosition }
@@ -230,8 +303,23 @@ import UIKit
             while taken.contains(Ordinal.noteName(k)) { k += 1 }
             n.title = Ordinal.noteName(k); taken.insert(n.title)
         }
-        missingText = out.missingText
+        missingText = out.missingText; unnamed = out.unnamed
         return out
+    }
+
+    private enum Read { case data(Data), absent, denied, failed }
+    /// «Not there» told apart from «there and not readable»; `denied` is iOS's data protection before the first unlock.
+    nonisolated private static func read(_ url: URL) -> Read {
+        do { return .data(try Data(contentsOf: url)) }
+        catch let e as CocoaError where e.code == .fileReadNoSuchFile || e.code == .fileNoSuchFile { return .absent }
+        catch {
+            #if os(iOS)
+            if !FileManager.default.fileExists(atPath: url.path) { return .absent }
+            let posix = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+            if posix?.domain == NSPOSIXErrorDomain, posix?.code == Int(EPERM) || posix?.code == Int(EACCES) { return .denied }
+            #endif
+            return .failed
+        }
     }
 
     /// Fixed raw buffers so concurrentPerform can write disjoint slots without Swift Array CoW races.
@@ -239,18 +327,23 @@ import UIKit
         let count: Int
         let texts: UnsafeMutablePointer<NSString?>
         let missing: UnsafeMutablePointer<Bool>
+        let bad: UnsafeMutablePointer<Bool>
         init(_ n: Int) {
             count = n
             texts = .allocate(capacity: n)
             texts.initialize(repeating: nil, count: n)
             missing = .allocate(capacity: n)
             missing.initialize(repeating: false, count: n)
+            bad = .allocate(capacity: n)
+            bad.initialize(repeating: false, count: n)
         }
         deinit {
             texts.deinitialize(count: count)
             texts.deallocate()
             missing.deinitialize(count: count)
             missing.deallocate()
+            bad.deinitialize(count: count)
+            bad.deallocate()
         }
     }
 
@@ -269,6 +362,7 @@ import UIKit
             guard let id = UUID(uuidString: f.deletingPathExtension().lastPathComponent), let d = try? Data(contentsOf: f) else { continue }
             bases[id] = Store.decode(d)
         }
+        lastSync = state
         return (state, bases)
     }
 }
