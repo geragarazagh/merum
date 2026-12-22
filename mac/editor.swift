@@ -138,6 +138,7 @@ private struct Parked {
     init(library: Library) {
         self.library = library
         super.init(nibName: nil, bundle: nil)
+        library.composing = { [weak self] n in self?.current?.note === n && self?.textView?.hasMarkedText() == true }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -227,11 +228,13 @@ private struct Parked {
         }
         for n in library.notes where storageObservers[n.id] == nil {
             storageObservers[n.id] = NotificationCenter.default.addObserver(
-                forName: NSTextStorage.willProcessEditingNotification, object: n.storage, queue: nil) { [weak self] note in
+                forName: NSTextStorage.willProcessEditingNotification, object: n.storage, queue: nil) { [weak self, weak n] note in
                 guard let s = note.object as? NSTextStorage, s.editedMask.contains(.editedCharacters) else { return }
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.library.willSettle(s)
+                    // Every way a text changes passes here: typing, undo, a picture's text, another device, merum-cli.
+                    DispatchQueue.main.async { if let n { self.edited(n) } }
                     // A deletion has nothing to dress, but can change its paragraph's direction (its first letter gone,
                     // two paragraphs joined).
                     if s.editedRange.length > 0 { s.setAttributes(self.attributes, range: s.editedRange) }
@@ -471,8 +474,22 @@ private struct Parked {
 
     func textDidChange(_ notification: Notification) {
         editing = 0
-        recount(after: 0.5)
-        if let n = (notification.object as? NoteTextView)?.owner?.note { onEdited?(n) }
+    }
+
+    /// The counts and the list's row follow the text.
+    private func edited(_ n: Note) {
+        if current?.note === n { recount(after: 0.5) }
+        onEdited?(n)
+    }
+
+    /// The empty editor turns into a note before the first character is composed in it (an accent, Pinyin): made by the
+    /// edit itself (report), the marked text was lost and the finished character came in after it, doubled.
+    func adoptForComposing(_ t: NoteTextView) {
+        guard let v = t.owner, v.note == nil else { return }
+        adopting = v
+        let n = library.ensureNote()
+        if adopting != nil { show(n, focus: true) }
+        onNoteCreated?(n)
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
@@ -588,6 +605,11 @@ final class NoteTextView: NSTextView {
     weak var editor: EditorController?
     weak var owner: NoteView?
     var editKind: History.Kind?
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        editor?.adoptForComposing(self)
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
 
     override func paste(_ sender: Any?) { _ = editor?.insert(from: Clipboard.board, into: self, kind: .paste) }
     override func pasteAsPlainText(_ sender: Any?) { paste(sender) }

@@ -80,6 +80,27 @@ extension NSPasteboard.PasteboardType {
     private var matches: [UUID: String]?
     private(set) var query = ""
     private var generation = 0
+    private var searching: Stopped?
+    private var whenFound: (() -> Void)?
+    /// At once, or when the search under way is done (Return right after the last letter); another letter drops it.
+    func afterSearch(_ go: @escaping () -> Void) { if searching == nil { go() } else { whenFound = go } }
+    /// Told from the main thread, asked on the search queue.
+    private final class Stopped: @unchecked Sendable {   // `stopped` under `lock`
+        private let lock = NSLock()
+        private var stopped = false
+        func stop() { lock.lock(); stopped = true; lock.unlock() }
+        var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+    }
+    /// While a search is typed the notes that came, or changed, are asked too (a moment later: a text may be coming in
+    /// key by key).
+    private var researching: DispatchWorkItem?
+    func libraryChanged() {
+        guard !query.isEmpty else { return }
+        researching?.cancel()
+        let w = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { if let self, !self.query.isEmpty { self.search(self.query) } } }
+        researching = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w)
+    }
     private static let searchQueue = DispatchQueue(label: "merum.search", qos: .userInitiated)
 
     /// Names and texts by the core's one rule (shared/search.swift: every word, any order, case and accents); a ten-million-character note takes
@@ -88,21 +109,27 @@ extension NSPasteboard.PasteboardType {
         query = q.trimmingCharacters(in: .whitespacesAndNewlines)
         generation += 1
         let gen = generation
+        whenFound = nil
+        searching?.stop()   // a search no longer wanted gives the queue up at its next note
+        let mine = Stopped()
+        searching = mine
         let wanted = Search(query)
-        guard !wanted.isEmpty else { matches = nil; reload(); return }
+        guard !wanted.isEmpty else { matches = nil; searching = nil; reload(); return }
         // Immutable copies (NSString snapshots), read only on the search queue.
         nonisolated(unsafe) let items = library.notes.map { ($0.id, $0.title, $0.textSnapshot) }
         Self.searchQueue.async { [weak self] in
-            let ids = wanted.find(in: items)
+            let ids = wanted.find(in: items, cancelled: { mine.isStopped })
             var found: [UUID: String] = [:]
-            for (id, title, text) in items where ids.contains(id) {
+            for (id, title, text) in items where ids.contains(id) && !mine.isStopped {
                 found[id] = wanted.place(title: title, text: text).map { Found.line(at: $0, in: text) } ?? ""
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, gen == self.generation else { return }
                     self.matches = found
+                    self.searching = nil
                     self.reload()
+                    if let go = self.whenFound { self.whenFound = nil; go() }
                 }
             }
         }
@@ -112,7 +139,8 @@ extension NSPasteboard.PasteboardType {
     func revealMatch(in t: NSTextView) {
         guard !query.isEmpty, let title = library.notes.first(where: { $0.id == openID })?.title,
               let r = Search(query).place(title: title, text: t.string as NSString) else { return }
-        t.setSelectedRange(r)
+        // With the keys in the text the caret stands after the match: selected, the next key would replace the word.
+        t.setSelectedRange(t.window?.firstResponder === t ? NSRange(location: NSMaxRange(r), length: 0) : r)
         t.scrollRangeToVisible(r)
         t.showFindIndicator(for: r)
     }
@@ -188,7 +216,12 @@ extension NSPasteboard.PasteboardType {
     /// The list changed (notes came, went, moved or were renamed): rows again, the selection kept by note.
     func reload() {
         if dragging { reloadWaiting = true; return }
-        if let r = renaming, !library.contains(r.note) { renaming = nil }
+        if let r = renaming {
+            // A name is being typed in a row: the rows wait for its end, as for a drag's (rebuilt under it, the field went
+            // and the next keys reached the list, where ⌫ deletes the note).
+            if library.contains(r.note) { reloadWaiting = true; return }
+            renaming = nil
+        }
         let selected = picked
         quiet = true
         rows = buildRows()
@@ -274,7 +307,7 @@ extension NSPasteboard.PasteboardType {
         syncPicked()
     }
 
-    private func syncPicked() {
+    func syncPicked() {
         let now = table.selectedRowIndexes.compactMap { note(at: $0)?.id }
         picked.removeAll { !now.contains($0) }
         for id in now where !picked.contains(id) { picked.append(id) }
@@ -318,6 +351,7 @@ extension NSPasteboard.PasteboardType {
 
     func copySelected() {
         let texts = selectedNotes.map { $0.storage.string }.filter { !$0.isEmpty }
+        guard !texts.isEmpty else { NSSound.beep(); return }   // empty notes: what was copied before stays
         let pb = Clipboard.board
         pb.clearContents()
         pb.setString(texts.joined(separator: "\n"), forType: .string)
@@ -351,8 +385,9 @@ extension NSPasteboard.PasteboardType {
         if sel == #selector(NSResponder.cancelOperation(_:)) {
             r.field.stringValue = MainWindow.shown(r.note.title)
             renaming = nil
-            r.field.isEditable = false
+            r.field.isEditable = false; r.field.isSelectable = false
             view.window?.makeFirstResponder(table)
+            reloadAfterRename()
             return true
         }
         return false
@@ -361,13 +396,34 @@ extension NSPasteboard.PasteboardType {
     func controlTextDidEndEditing(_ obj: Notification) {
         guard let r = renaming, obj.object as? NSTextField === r.field else { return }
         renaming = nil
-        r.field.isEditable = false
-        library.rename(r.note, to: r.field.stringValue)
-        r.field.stringValue = MainWindow.shown(r.note.title)
+        r.field.isEditable = false; r.field.isSelectable = false
+        let name = r.field.stringValue
+        r.field.stringValue = MainWindow.shown(r.note.title)   // before the list re-sorts and the field shows another note
+        library.rename(r.note, to: name)
+        reloadTitle(of: r.note)
+        reloadAfterRename()
         if view.window?.firstResponder == nil || view.window?.firstResponder === view.window { view.window?.makeFirstResponder(table) }
     }
 
     var isRenaming: Bool { renaming != nil }
+
+    /// The list's changes that waited for the name, after the field has ended its editing.
+    private func reloadAfterRename() {
+        guard reloadWaiting else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.reloadWaiting, !self.dragging, self.renaming == nil else { return }
+            self.reloadWaiting = false; self.reload()
+        }
+    }
+
+    /// ↓ in the search field: the keys go to the list, on the note open if it was found, else on the first one found.
+    func enterFromSearch() {
+        view.window?.makeFirstResponder(table)
+        if openRow == nil, let first = rows.lazy.compactMap(\.note).first { onOpen?(first) } else { selectOpen() }
+    }
+
+    /// Return in the search field: the first note found, unless the note open is one of them.
+    var firstFound: Note? { openRow.flatMap { note(at: $0) } ?? rows.lazy.compactMap(\.note).first }
 
     // MARK: drag
 
@@ -439,7 +495,8 @@ extension NSPasteboard.PasteboardType {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let r = table.clickedRow
+        // Opened from the keyboard (⌃Return, VoiceOver), no row is clicked: the selected one is meant.
+        let r = table.clickedRow < 0 && NSApp.currentEvent?.type == .keyDown ? table.selectedRow : table.clickedRow
         guard let clicked = note(at: r) else {
             // On empty space: what can be made there, as Finder offers New Folder (his recording: a right click there
             // gave nothing).
@@ -484,7 +541,8 @@ final class NotesTable: NSTableView {
         let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
         switch Int(e.keyCode) {
         case 51 where mods.isEmpty || mods == .command, 117 where mods.isEmpty || mods == .command:   // ⌫ ⌦, ⌘⌫ ⌘⌦
-            MainActor.assumeIsolated { controller?.deleteSelected() }
+            // A key held down deletes once, not note after note.
+            if !e.isARepeat { MainActor.assumeIsolated { controller?.deleteSelected() } }
         case 36 where mods.isEmpty, 76 where mods.isEmpty:                       // Return, Enter
             MainActor.assumeIsolated { if let c = controller, let n = c.selectedNotes.first, c.selectedNotes.count == 1 { c.beginRename(n) } }
         case 53 where mods.isEmpty:                           // Esc
@@ -500,6 +558,8 @@ final class NotesTable: NSTableView {
     override func selectAll(_ sender: Any?) {
         MainActor.assumeIsolated { controller?.picked = [] }
         super.selectAll(sender)
+        // Everything already selected: AppKit tells of no change, and the picked notes would stay none.
+        MainActor.assumeIsolated { controller?.syncPicked() }
     }
 
     override func cancelOperation(_ sender: Any?) { MainActor.assumeIsolated { controller?.selectOpen() } }

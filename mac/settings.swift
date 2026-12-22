@@ -43,6 +43,7 @@ final class AppIconView: NSImageView {
                         styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init()
         panel.isReleasedWhenClosed = false
+        panel.setAccessibilityTitle("Settings")
         panel.hidesOnDeactivate = false
         panel.isFloatingPanel = false
         panel.becomesKeyOnlyIfNeeded = false
@@ -74,7 +75,6 @@ final class AppIconView: NSImageView {
             sw.sizeToFit()
             sw.frame.origin = NSPoint(x: W - M - sw.frame.width + 5, y: y)   // the switch draws 5 pt inside its frame
             sw.target = self; sw.action = action
-            sw.refusesFirstResponder = true
             v.addSubview(sw)
         }
 
@@ -85,7 +85,6 @@ final class AppIconView: NSImageView {
             b.isBordered = false
             b.attributedTitle = NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.linkColor])
             b.toolTip = url
-            b.refusesFirstResponder = true
             b.sizeToFit()
             b.frame.origin = NSPoint(x: x, y: 20)
             v.addSubview(b)
@@ -95,7 +94,6 @@ final class AppIconView: NSImageView {
         quit.bezelStyle = .rounded
         quit.controlSize = .small
         quit.font = .systemFont(ofSize: 11)
-        quit.refusesFirstResponder = true
         quit.sizeToFit()
         quit.frame.origin = NSPoint(x: W - M - quit.frame.width, y: 16)
         v.addSubview(quit)
@@ -111,7 +109,6 @@ final class AppIconView: NSImageView {
         saveTo.controlSize = .regular
         saveTo.frame = NSRect(x: W - M - 160, y: 88, width: 160, height: 26)
         saveTo.target = self; saveTo.action = #selector(saveToChanged)
-        saveTo.refusesFirstResponder = true
         v.addSubview(saveTo)
 
         label("Keep on Top", 127)
@@ -125,14 +122,13 @@ final class AppIconView: NSImageView {
         v.addSubview(status)
 
         label("Shortcut", 173)
-        recorder.setAccessibilityLabel("Shortcut")
         recorder.frame = NSRect(x: W - M - 160, y: 168, width: 160, height: 28)
         recorder.status = status
         recorder.onBegin = { [weak self] in self?.app?.hotKey.unregister() }
         recorder.onEnd = { [weak self] in
             guard let self, let app = self.app else { return }
             if !app.hotKey.register(self.recorder.shortcut) {
-                self.status.stringValue = "This shortcut can’t be used"
+                self.recorder.refuse("This shortcut can’t be used")
                 app.hotKey.register(.saved)
                 self.recorder.shortcut = .saved
             } else {
@@ -147,7 +143,6 @@ final class AppIconView: NSImageView {
         updates.bezelStyle = .rounded
         updates.controlSize = .small
         updates.font = .systemFont(ofSize: 11)
-        updates.refusesFirstResponder = true
         updates.sizeToFit()
         updates.frame.origin = NSPoint(x: (W - updates.frame.width) / 2, y: 210)
         v.addSubview(updates)

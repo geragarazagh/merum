@@ -167,7 +167,6 @@ private var hotKeyAction: (() -> Void)?
         super.init(frame: .zero)
         bezelStyle = .rounded
         setButtonType(.pushOnPushOff)
-        refusesFirstResponder = true
         target = self; action = #selector(clicked)
         refresh()
     }
@@ -176,6 +175,15 @@ private var hotKeyAction: (() -> Void)?
     private func refresh() {
         title = recording ? "Press a shortcut" : shortcut.title
         state = recording ? .on : .off
+        // The row's word is a label of its own beside the button; the key is part of what the button says.
+        setAccessibilityLabel(recording ? title : "Shortcut, " + title)
+    }
+
+    /// Why a key was not taken: shown under the row, and spoken, since nothing else changes.
+    func refuse(_ why: String) {
+        status?.stringValue = why
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: why, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     @objc private func clicked() { if recording { end() } else { begin() } }
@@ -188,7 +196,7 @@ private var hotKeyAction: (() -> Void)?
             guard let self, e.window === self.window else { return e }
             let s = Shortcut(e)
             if s.key == kVK_Escape && s.mods == 0 { self.end(); return nil }
-            if let why = self.onRecord?(s) { self.status?.stringValue = why; return nil }
+            if let why = self.onRecord?(s) { self.refuse(why); return nil }
             self.shortcut = s
             self.end()
             return nil

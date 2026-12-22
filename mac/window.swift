@@ -170,6 +170,7 @@ extension NSToolbarItem.Identifier {
                 editor.show(open, focus: focused)
             }
             list.reload()
+            list.libraryChanged()
             updateTitle()
             app?.menus.refreshNotes()
         case .title(let n)?:
@@ -180,7 +181,7 @@ extension NSToolbarItem.Identifier {
             editor.textSizeChanged()
         case .text(let n, _, _)?:
             list.reloadTitle(of: n)
-            if n === current { editor.recount(after: 0.5) }
+            list.libraryChanged()
         }
     }
 
@@ -249,6 +250,8 @@ extension NSToolbarItem.Identifier {
     /// level moved the window out of the window server's order and back, and he saw it blink, «исчезает на секунду».)
     func applyLevel() {
         window?.level = Self.keepOnTop ? .floating : .normal
+        // The settings stand over the note: with it up, and no longer over every app once it is not kept there.
+        app?.settings?.panel.level = Self.keepOnTop ? .floating : .normal
     }
 
     @objc func toggleKeepOnTop(_ sender: Any?) {
@@ -267,6 +270,7 @@ extension NSToolbarItem.Identifier {
             if library.notes.count == 1, !old.renamed { focusEditor(); return }
             library.leave(old)
         }
+        clearSearch()   // the new note would not be in the list
         let n = library.newNote()
         open(n, focus: true)
     }
@@ -536,6 +540,29 @@ extension NSToolbarItem.Identifier {
     }
 
     @objc func searchChanged(_ field: NSSearchField) { list.search(field.stringValue) }
+
+    private func clearSearch() {
+        guard !list.query.isEmpty else { return }
+        searchItem?.searchField.stringValue = ""
+        list.search("")
+    }
+
+    /// The search field's keys: Return opens the note found, the caret after the match; ↓ goes into the list.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        guard control === searchItem?.searchField, !list.query.isEmpty, !textView.hasMarkedText() else { return false }
+        switch sel {
+        case #selector(NSResponder.insertNewline(_:)):
+            list.afterSearch { [weak self] in
+                guard let self, let n = self.list.firstFound else { NSSound.beep(); return }
+                self.open(n, focus: true)
+            }
+            return true
+        case #selector(NSResponder.moveDown(_:)):
+            list.afterSearch { [weak self] in if self?.list.firstFound != nil { self?.list.enterFromSearch() } }
+            return true
+        default: return false
+        }
+    }
 
     #if TRIALS
     /// Whether the search ⌥⌘F begins is the one in the window's bar.

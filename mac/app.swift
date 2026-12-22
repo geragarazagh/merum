@@ -16,6 +16,7 @@ import AppKit
     private let background: Bool
     private var server: CommandServer?
     private(set) var sync: Sync?
+    private var offline: Sync?
     private var settingsSync: SettingsSync?
     /// The window is shown (not hidden, not ordered out by a hide).
     private(set) var shown = false
@@ -53,10 +54,17 @@ import AppKit
         #endif
         // iCloud only in a build that carries the CloudKit entitlement (without it CKContainer stops the process).
         if Sync.available {
+            CloudKitDatabase.removeLeftFiles()
             let s = Sync(library: library, database: CloudKitDatabase())
             s.start()
             sync = s
             NSApp.registerForRemoteNotifications()   // the zone's silent pushes; no alert, badge or sound is asked for
+        }
+        else if library.store?.wasSynced == true {
+            // A build without iCloud on a folder that is synced: its edits are marked for the build that syncs.
+            let s = Sync(library: library, database: NoCloud())
+            s.start()
+            offline = s
         }
         let ss = SettingsSync(library: library)
         ss.start()
@@ -121,6 +129,7 @@ import AppKit
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ n: Notification) {
+        main.window?.makeFirstResponder(nil)   // a name or a character still being typed is kept
         main.saveCaret()
         library.flush()
     }
