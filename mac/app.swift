@@ -163,6 +163,7 @@ import AppKit
 
     func show() {
         guard let w = main.window else { return }
+        let wasAway = !shown || NSApp.isHidden || !w.isVisible
         shown = true
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         if w.isMiniaturized { w.deminiaturize(nil) }
@@ -175,7 +176,9 @@ import AppKit
         hiddenFrame = nil
         bringForward(w)
         sync?.setForeground(true)   // fetches every 15 s while the window is shown
-        if w.firstResponder === w || w.firstResponder == nil { main.focusEditor() }
+        // Called up, it is there to be written in: hidden while the list had the keys (after a click on a note), the next
+        // words dictated or typed went to the list, where a letter opens another note and ⌫ deletes this one.
+        if wasAway && w.attachedSheet == nil || w.firstResponder === w || w.firstResponder == nil { main.focusEditor() }
         Updates.shared.appOpened()
         // A press that lands while macOS is still switching Spaces (a swipe, Mission Control, an app going full
         // screen) can leave the window on the Space being left, or the activation refused: measured in a test machine,
