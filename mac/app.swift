@@ -42,6 +42,11 @@ import AppKit
             // The saved key can't be had (another app took it first): the default, else none until a new one is set.
             hotKey.register(.standard)
         }
+        // «New Merum Note Containing Selection» (Info.plist's NSServices, ./build).
+        if let services = Bundle.main.object(forInfoDictionaryKey: "NSServices") as? [[String: Any]],
+           let port = services.first?["NSPortName"] as? String {
+            NSRegisterServicesProvider(self, port)
+        }
         _ = Updates.shared   // starts the daily check
         #if !APPSTORE
         server = CommandServer(app: self)
@@ -118,6 +123,21 @@ import AppKit
     func applicationWillTerminate(_ n: Notification) {
         main.saveCaret()
         library.flush()
+    }
+
+    /// The Services menu of any app, or the key the person gave the item in System Settings: the text selected there in a
+    /// new note, and the window in front with the caret after it, as the hot key, ⌘N and ⌘V would have left it; the hot
+    /// key gives the other app back. It came by a pasteboard of its own: what the person had copied stays copied.
+    @objc(newNoteContainingSelection:userData:error:)
+    func newNoteContainingSelection(_ board: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        // A sheet (a save, a question) belongs to the note open now: answered first.
+        guard main.window?.attachedSheet == nil, case .text(let s)? = Paste.content(of: board), !s.isEmpty else {
+            NSSound.beep()
+            if main.window?.attachedSheet != nil { show() }
+            return
+        }
+        main.newNote(containing: s)
+        show()
     }
 
     // MARK: show and hide

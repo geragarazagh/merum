@@ -271,6 +271,13 @@ extension NSToolbarItem.Identifier {
         open(n, focus: true)
     }
 
+    /// ⌘N, then the text pasted (App.newNoteContainingSelection): one ⌘Z takes both back.
+    func newNote(containing text: String) {
+        newNote(nil)
+        guard let t = editor.textView else { return }
+        editor.replace(t.selectedRange(), with: text, in: t, kind: .paste)
+    }
+
     @objc func saveNote(_ sender: Any?) {
         guard let n = current, let w = window else { return }
         Saver.save(n, from: w)

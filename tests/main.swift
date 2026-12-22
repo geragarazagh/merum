@@ -482,6 +482,14 @@ func testOrdinal() {
         eq(lib.notes.count, 0, "created in the same event as the first key: one undo returns to no notes")
         eq(um.redoActionName, "New Note", "redo named after the creation too")
         um.redo(); eq(lib.notes.first?.text, "x")
+        // A new note and a text put into it in one event (the Mac's Services item): one undo, one redo.
+        let l3 = Library(); let u3 = l3.history.undoManager
+        let first = l3.newNote(); endEvent()
+        edit(l3, first, NSRange(location: 0, length: 0), "first"); endEvent()
+        let taken = l3.newNote()
+        edit(l3, taken, NSRange(location: 0, length: 0), "taken\nfrom elsewhere", .paste); endEvent()
+        u3.undo(); eq(l3.notes.map(\.text), ["first"], "one undo takes the note and its text back")
+        u3.redo(); eq(l3.notes.map(\.text), ["first", "taken\nfrom elsewhere"])
         // The same event later changed from another device: the typing step goes, the menu still names the creation.
         let m = lib.notes[0]
         lib.applyRemote(m, text: "remote", modified: nil)
