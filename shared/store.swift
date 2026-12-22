@@ -88,7 +88,8 @@ import UIKit
 
     func noteChanged(_ id: UUID) { texts.insert(id); removals.remove(id); meta = true; schedule() }
     func noteMetaChanged(_ id: UUID) { meta = true; schedule() }
-    func metaChanged() { meta = true; schedule() }
+    /// Not while the library is still taking in what was loaded (no library yet).
+    func metaChanged() { guard library != nil else { return }; meta = true; schedule() }
     /// Back by undo: its file is still on disk if the removal has not been written yet, and is then left as it is
     /// (⌘Z right after ⌘A ⌘⌫ rewrites nothing); else it is written again.
     func noteRestored(_ id: UUID) {
@@ -237,6 +238,7 @@ import UIKit
         let fm = FileManager.default
         let list = Self.read(metaURL)
         if case .denied = list { locked = true; return out }
+        locked = false
         var root: [String: Any] = [:]
         if case .data(let d) = list, let r = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { root = r }
         else if case .absent = list {} else { unreadable.insert(metaURL) }

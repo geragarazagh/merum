@@ -29,6 +29,7 @@ struct RootView: View {
 struct ListScreen: View {
     @Environment(Model.self) private var model
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var renaming: UUID?
     @State private var scrollY: CGFloat = 0
     @State private var newName = ""
@@ -80,11 +81,12 @@ struct ListScreen: View {
     /// `open`: the iPad's open note, white on the accent (OpenMark).
     private func label(_ row: Row, open: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(row.title).font(.headline).lineLimit(1).foregroundStyle(open ? Color.white : Color.primary)
+            // At the accessibility sizes a line holds about ten letters: «Twenty-First» and «Twenty-Fifth» read the same.
+            Text(row.title).font(.headline).lineLimit(typeSize.isAccessibilitySize ? 2 : 1).foregroundStyle(open ? Color.white : Color.primary)
             Text(NoteDate.text(row.modified) + "  " + (row.preview.isEmpty ? "No additional text" : row.preview))
                 .font(.subheadline)
                 .foregroundStyle(open ? Color.white.opacity(contrast == .increased ? 1 : 0.85) : Color(uiColor: .secondaryLabel))   // not the button's tint
-                .lineLimit(1)
+                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -98,6 +100,9 @@ struct ListScreen: View {
         ForEach(Array(list.enumerated()), id: \.element.id) { i, row in
             let isOpen = openAt == i
             Button { model.open(row.id) } label: { label(row, open: isOpen) }
+            // VoiceOver: which note is open beside the list, and which rows stand under «Pinned».
+            .accessibilityAddTraits(isOpen ? .isSelected : [])
+            .accessibilityValue(row.pinned ? "Pinned" : "")
             .modifier(SplitRow(split: model.split, open: isOpen))
             .listRowSeparator(openAt.map { $0 == i || $0 == i + 1 } == true ? .hidden : .automatic, edges: .bottom)
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -210,8 +215,15 @@ struct ListScreen: View {
     /// 60-pt row in Notes).
     private struct OpenMark: View {
         static let inset: CGFloat = 16
+        @Environment(\.colorSchemeContrast) private var contrast
+        /// With Increase Contrast the dark appearance's blue turns paler, 2.2:1 under the row's white text; the light
+        /// one's (4.6:1) serves both.
+        private var fill: Color {
+            guard contrast == .increased else { return .accentColor }
+            return Color(uiColor: .systemBlue.resolvedColor(with: UITraitCollection { $0.userInterfaceStyle = .light; $0.accessibilityContrast = .high }))
+        }
         var body: some View {
-            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.accentColor).padding(.horizontal, Self.inset)
+            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(fill).padding(.horizontal, Self.inset)
         }
     }
 
@@ -365,7 +377,7 @@ struct EditorScreen: View {
             .ignoresSafeArea(.all, edges: [.top, .bottom])
             // On the iPad's two columns the bar has room for the name beside its buttons at all times.
             .navigationTitle(Binding(get: { _ = model.titleVersion; return model.keyboardUp && !model.split ? "" : model.current?.title ?? "" },
-                                     set: { model.rename(to: $0) }))
+                                     set: { [note = model.current] in model.rename(note, to: $0) }))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarRole(.editor)
             .toolbar {

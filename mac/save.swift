@@ -43,14 +43,7 @@ import UniformTypeIdentifiers
     /// The note's name as a file name: «/» and «:» are the only characters macOS refuses in a name; a leading dot would
     /// hide the file.
     static func fileName(_ title: String) -> String {
-        var s = title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-        // Dots and spaces in any order («. .foo» made a hidden file); control characters are no part of a file's name.
-        s = String(s.unicodeScalars.filter { $0.properties.generalCategory != .control }.map(Character.init))
-        while let c = s.first, c == "." || c.isWhitespace { s.removeFirst() }
-        // APFS takes 255 UTF-8 bytes; the suffix « 99.txt» needs 7.
-        while s.utf8.count > 240 { s.removeLast() }
-        s = s.trimmingCharacters(in: .whitespaces)
-        return s.isEmpty ? "Note" : s
+        Note.fileName(title)
     }
 
     /// The text as a new file «Name.txt» in `dir`, else «Name 2.txt», «Name 3.txt»…; returns where it went. Each name

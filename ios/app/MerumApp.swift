@@ -16,10 +16,39 @@ import UIKit
     #endif
 
     private init() {
+        #if DEBUG
+        // The unit tests run inside the app: never on the notes of the phone they run on, nor on its iCloud.
+        let testing = NSClassFromString("XCTestCase") != nil
+        library = Library(store: testing ? Store(dir: FileManager.default.temporaryDirectory.appendingPathComponent("MerumTests-\(UUID().uuidString)")) : Store())
+        #else
+        let testing = false
         library = Library(store: Store())
+        #endif
         model = Model(library: library)
+        if !testing { Self.removeLeftFiles(); startSync() }
+    }
+
+    /// Files a run that was ended left in the temporary folder: upload copies (Sync) and the copies of Save….
+    private static func removeLeftFiles() {
+        #if MERUM_ICLOUD
+        CloudKitDatabase.removeLeftFiles()
+        #endif
+        let fm = FileManager.default, dir = fm.temporaryDirectory
+        for f in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where f.hasPrefix(Editors.saveFolder) { try? fm.removeItem(at: dir.appendingPathComponent(f)) }
+    }
+
+    /// Started by a silent push before the phone's first unlock since a restart, the app cannot read its files yet: no
+    /// note is loaded, written or synced (Store.locked) until they can be read, and then all begins as at a launch.
+    func unlock() {
+        guard library.store?.locked == true, library.loadIfLocked() else { return }
+        startSync()
+    }
+
+    private func startSync() {
+        guard library.store?.locked != true else { return }
         // iCloud only in a build that carries the CloudKit entitlement: without it CKContainer stops the process.
         #if MERUM_ICLOUD
+        guard sync == nil else { return }
         let s = Sync(library: library, database: CloudKitDatabase())
         s.start()
         sync = s
@@ -28,12 +57,31 @@ import UIKit
         settingsSync = ss
         #endif
     }
+
+    /// What was typed last goes up before iOS suspends the app, a few seconds after it leaves the screen; asked for
+    /// only when something waits.
+    func sendBeforeSuspend() {
+        #if MERUM_ICLOUD
+        guard let sync else { return }
+        let app = UIApplication.shared
+        var task = UIBackgroundTaskIdentifier.invalid
+        func end() { if task != .invalid { app.endBackgroundTask(task); task = .invalid } }
+        task = app.beginBackgroundTask(withName: "Merum: last edits to iCloud") { end() }
+        Task { @MainActor in
+            await sync.sendNow()
+            end()
+        }
+        #endif
+    }
 }
 
 @main final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         _ = Merum.shared
+        NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { Merum.shared.unlock() }
+        }
         LineFields.install()   // one-line fields take one line of sane length (LineFields.swift)
         #if DEBUG && targetEnvironment(simulator)
         SimulatorModes.runIfAsked()
@@ -62,7 +110,9 @@ import UIKit
     }
 
     @objc func newNote(_ sender: Any?) { model.compose() }
-    @objc func deleteNote(_ sender: Any?) { model.deleteOpen() }
+    @objc func deleteNote(_ sender: Any?) {
+        if let ringed = split?.ringedNote { model.delete([ringed]) } else { model.deleteOpen() }
+    }
     @objc func saveNote(_ sender: Any?) { model.editors.save() }
     @objc func zoomIn(_ sender: Any?) { model.editors.stepTextSize(1) }
     @objc func zoomOut(_ sender: Any?) { model.editors.stepTextSize(-1) }
@@ -154,6 +204,7 @@ import UIKit
     #if MERUM_ICLOUD
     func application(_ application: UIApplication,
                      didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        Merum.shared.unlock()
         switch await Merum.shared.sync?.handlePushAndWait(userInfo) ?? .noData {
         case .newData: return .newData
         case .noData: return .noData
@@ -169,6 +220,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let ws = scene as? UIWindowScene else { return }
         let app = Merum.shared
+        app.unlock()
         let w = HistoryWindow(windowScene: ws)
         w.proxy.history = app.library.history.undoManager
         w.watchAppearance()
@@ -188,6 +240,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidEnterBackground(_ scene: UIScene) {
         Merum.shared.library.flush()
+        Merum.shared.sendBeforeSuspend()
     }
 
     // In front the core fetches at once and then every 15 s (silent pushes are throttled); behind, pushes and the

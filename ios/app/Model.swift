@@ -202,14 +202,16 @@ struct Row: Identifiable, Hashable {
         guard !wanted.isEmpty else { found = nil; foundLines = [:]; return }
         let items = library.notes.map { ($0.id, $0.title, $0.textSnapshot) }
         searchTask = Task { [weak self] in
-            let (hits, lines) = await Task.detached(priority: .userInitiated) { () -> (Set<UUID>, [UUID: String]) in
+            // Detached, it hears of a cancel only through its handle: each letter's search ran to its end before.
+            let work = Task.detached(priority: .userInitiated) { () -> (Set<UUID>, [UUID: String]) in
                 let hits = wanted.find(in: items, cancelled: { Task.isCancelled })
                 var lines: [UUID: String] = [:]
                 for (id, title, text) in items where hits.contains(id) && !Task.isCancelled {
                     if let r = wanted.place(title: title, text: text) { lines[id] = Found.line(at: r, in: text) }
                 }
                 return (hits, lines)
-            }.value
+            }
+            let (hits, lines) = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled, let self else { return }
             self.foundLines = lines
             self.found = hits
@@ -393,9 +395,12 @@ struct Row: Identifiable, Hashable {
         library.lastOpen = note.id
     }
 
-    func rename(to name: String) {
-        guard let n = current else { return }
+    /// `note`: the one whose title was being typed (the open one by default): a tap on another row ends the typing after
+    /// the other note is open.
+    func rename(_ note: Note? = nil, to name: String) {
+        guard let n = note ?? current else { return }
         adopt(n)
+        guard library.contains(n) else { return }
         library.rename(n, to: name)
     }
 
@@ -447,7 +452,7 @@ struct Row: Identifiable, Hashable {
 
     /// The notes' texts as plain text, in the list's order, one line break between them (as the Mac app and Copia).
     func copy(_ ids: Set<UUID>) {
-        let texts = notes(ids).map { $0.storage.string }
+        let texts = notes(ids).map { $0.storage.string }.filter { !$0.isEmpty }
         guard !texts.isEmpty else { return }
         UIPasteboard.general.string = texts.joined(separator: "\n")
     }
@@ -524,7 +529,11 @@ struct Row: Identifiable, Hashable {
             ascending = library.ascending
             textSize = library.textSize
             editors.applyTextSize()
-        case .text, nil:
+        case .text(let n, _, _):
+            // Another device's text: its row, unless it is the open one, which follows its storage (freshenOpenRow).
+            if n !== open, let i = rows.firstIndex(where: { $0.id == n.id }) { rows[i] = Model.row(n) }
+            if found != nil { search() }
+        case nil:
             break
         case .list:
             let before = current

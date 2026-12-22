@@ -424,6 +424,17 @@ final class EditorDock: UIView {
         container = EditorContainer(bar: bar)
         super.init()
         keyboardInset = coveredInset + reserve
+        library.composing = { [weak self] n in self?.views[n.id].map { $0.isFirstResponder && $0.markedTextRange != nil } == true }
+        // Another device's edit under the keyboard: told as every edit of our own is, or autocorrection and dictation go
+        // on from the text as it was.
+        library.aroundRemote = { [weak self] n, edit in
+            guard let tv = self?.views[n.id], tv.isFirstResponder else { return edit() }
+            tv.inputDelegate?.selectionWillChange(tv)
+            tv.inputDelegate?.textWillChange(tv)
+            edit()
+            tv.inputDelegate?.textDidChange(tv)
+            tv.inputDelegate?.selectionDidChange(tv)
+        }
         container.laidOut = { [weak self] in self?.splitInsets() }
         // Another field let the input go (Find in Note's field closed, a rename): the dock takes it back once the turn
         // is over and nothing else has.
@@ -700,11 +711,11 @@ final class EditorDock: UIView {
         guard saving == nil, !savingPending else { return }
         guard let tv = container.shown, let note = tv.note, let window = tv.window, let vc = window.rootViewController else { return }
         let snap = note.textSnapshot
-        let name = Self.fileName(note.title) + ".txt"
+        let name = Note.fileName(note.title) + ".txt"
         savingPending = true
         Task { @MainActor [weak self] in
             let written: (dir: URL, url: URL)? = await Task.detached(priority: .userInitiated) {
-                let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent(Editors.saveFolder + UUID().uuidString, isDirectory: true)
                 let url = dir.appendingPathComponent(name)
                 do {
                     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -739,15 +750,8 @@ final class EditorDock: UIView {
     /// The drops into a note (Drop.swift); the text views hold their paste delegate weakly.
     private lazy var drops: NoteDrops = { let d = NoteDrops(); d.editors = self; return d }()
 
-    /// The Mac's rule (mac/save.swift): «/» and «:» are the characters a file name refuses; a leading dot would hide it.
-    static func fileName(_ title: String) -> String {
-        var s = title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-        while s.hasPrefix(".") { s.removeFirst() }
-        s = s.trimmingCharacters(in: .whitespaces)
-        if s.isEmpty { s = "Note" }
-        while s.utf8.count > 240 { s.removeLast() }   // APFS takes 255 UTF-8 bytes
-        return s
-    }
+    /// The temporary folders of Save… begin with this (Merum.removeLeftFiles).
+    nonisolated static let saveFolder = "merum-save-"
 
     private static func shareItem(from view: UIView) -> UIBarButtonItem? {
         let vcs = sequence(first: view as UIResponder, next: \.next).compactMap { $0 as? UIViewController }
@@ -929,6 +933,7 @@ final class EditorDock: UIView {
             if range.length > 0, (st.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont) != font {
                 st.setAttributes(attributes, range: range)
             }
+            library.willSettle(st)
             Direction.fix(st, around: range)
             if let m = movingOut, m.note.storage === st {
                 movingOut = nil
@@ -946,7 +951,7 @@ final class EditorDock: UIView {
     /// Everything pasted becomes text through the core: files as their paths, rich text as its plain string, a
     /// picture with no file as the text Vision reads in it (on another thread; it lands where the caret was).
     func paste(into tv: NoteTextView) {
-        guard let content = Paste.content(of: UIPasteboard.general) else { return }
+        guard let content = Paste.content(of: UIPasteboard.general) else { nothingToPaste(); return }
         switch content {
         case .text(let s):
             replace(tv.selectedRange, with: s, in: tv, kind: .paste)
@@ -960,11 +965,19 @@ final class EditorDock: UIView {
                 let text = await Paste.recognize(image)
                 guard let self else { return }
                 self.reported = true   // the core reports this edit to the History itself
-                self.library.finishPaste(p, with: text)
+                let landed = self.library.finishPaste(p, with: text)
                 self.reported = false
+                if text.isEmpty { self.nothingToPaste() }
+                // The text comes by itself, seconds later: said to who cannot see it land.
+                else if landed != nil, self.container.shown?.note === p.note {
+                    UIAccessibility.post(notification: .announcement, argument: String(text.prefix(200)))
+                }
             }
         }
     }
+
+    /// A picture with no text, or nothing that reads as text: the Mac beeps, here the phone's own «no».
+    private func nothingToPaste() { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
 
     /// Plain text only: a styled copy of a huge selection costs seconds and carries a font nobody asked for.
     func copy(from tv: NoteTextView) {
@@ -1078,7 +1091,10 @@ final class NoteTextView: UITextView {
         if !turnCovered {
             turnCovered = true
             coverTurn()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.turnCovered = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                self?.turnCovered = false
+                self?.anchor = nil   // a flip between the two landscapes changes no width: its place is no later turn's
+            }
         }
         guard !endPending else { return }
         let lm = layoutManager
@@ -1383,6 +1399,13 @@ final class KeyboardBar: UIInputView {
         button.configuration = c
         button.addAction(UIAction { [weak self] _ in self?.compose() }, for: .primaryActionTriggered)
         button.accessibilityLabel = "New Note"
+        // The counter and New Note stop growing with the text size, as the system bars do, and show large while held.
+        button.showsLargeContentViewer = true
+        button.largeContentTitle = "New Note"
+        button.largeContentImage = UIImage(systemName: "square.and.pencil")
+        button.scalesLargeContentImage = true
+        label.showsLargeContentViewer = true
+        addInteraction(UILargeContentViewerInteraction())
         button.maximumContentSizeCategory = .large   // the glyph keeps the bars' buttons' size at every text size
         label.font = KeyboardBar.font(for: traitCollection)
         label.textColor = .secondaryLabel

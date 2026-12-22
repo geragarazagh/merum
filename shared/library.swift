@@ -71,15 +71,34 @@ import UIKit
         history = History()
         self.store = store
         history.library = self
-        if let store {
-            let loaded = store.load()
-            sort = loaded.sort; ascending = loaded.ascending; textSize = loaded.textSize
-            settingsModified = loaded.settingsModified
-            for n in loaded.notes { attach(n) }
-            lastOpen = loaded.lastOpen
-            store.library = self
-            if loaded.repaired { store.metaChanged() }
-        }
+        if let store { load(store) }
+        settle()
+    }
+
+    private func load(_ store: Store) {
+        store.library = nil
+        let loaded = store.load()
+        sort = loaded.sort; ascending = loaded.ascending; textSize = loaded.textSize
+        settingsModified = loaded.settingsModified
+        for n in loaded.notes { attach(n) }
+        lastOpen = loaded.lastOpen
+        store.library = self
+        if loaded.repaired { store.metaChanged() }
+    }
+
+    /// The files could not be read when the app started (Store.locked) and may be now: the notes are taken in. False
+    /// while they still cannot.
+    func loadIfLocked() -> Bool {
+        guard let store, store.locked else { return true }
+        load(store)
+        guard !store.locked else { return false }
+        settle()
+        post(.settings)
+        post(.list)
+        return true
+    }
+
+    private func settle() {
         resort()
         if let id = lastOpen, byID[id] == nil { lastOpen = notes.first?.id }
         if lastOpen == nil { lastOpen = notes.first?.id }
@@ -263,9 +282,11 @@ import UIKit
     /// caret and scroll stay; drops the note's text steps from the history. Returns whether anything changed.
     @discardableResult func applyRemote(_ note: Note, text new: NSString, modified: Date?) -> Bool {
         guard let r = Diff.minimalReplacement(from: note.storage.mutableString, to: new) else { return false }
-        applying = .remote
-        note.storage.replaceCharacters(in: r.range, with: r.string)
-        applying = nil
+        aroundRemote(note) {
+            applying = .remote
+            note.storage.replaceCharacters(in: r.range, with: r.string)
+            applying = nil
+        }
         if let modified { note.modified = modified }
         history.dropText(of: note)
         store?.noteChanged(note.id)
@@ -319,6 +340,8 @@ import UIKit
     /// Whether a character is being composed in the note (an input method's marked text), set by the UI: another
     /// device's change waits for its end.
     var composing: (Note) -> Bool = { _ in false }
+    /// Wraps another device's edit of a note's text: the iPhone tells the keyboard of it (UITextInput's delegate).
+    var aroundRemote: (Note, () -> Void) -> Void = { _, edit in edit() }
 
     // MARK: a paste that takes time (a picture read by Vision)
 

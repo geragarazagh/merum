@@ -87,12 +87,35 @@ import UIKit
     /// with the list focused; in the text ⌘⌫ stays the text's own «delete to line start». The list's search field is in
     /// the column too, but typed into it ⌘⌫ is the field's own: Delete Note there deleted the open note (code review,
     /// 2026-12-13; KeyTests.testCommandDeleteOnlyFromTheList).
+    /// Only with the list on screen, and for a note it shows: hidden, or under a search that did not find the open note,
+    /// ⌘⌫ deleted a note nobody was looking at in the list.
     var listFocused: Bool {
-        if isFirstResponder { return true }
-        guard !isCollapsed, let w = view.window, !(w.firstResponder is UITextInput),
+        guard !isCollapsed, displayMode != .secondaryOnly else { return false }
+        if ringed != nil { return ringedNote != nil }
+        return isFirstResponder && model.shownRows.contains { $0.id == model.current?.id }
+    }
+
+    /// The keyboard's focus ring in the list, and the note it is on: that note is meant, not the open one.
+    private var ringed: UIView? {
+        guard let w = view.window, !(w.firstResponder is UITextInput),
               let item = UIFocusSystem.focusSystem(for: w)?.focusedItem as? UIView, !(item is UITextInput),
-              let root = list.view else { return false }
-        return item.isDescendant(of: root)
+              let root = list.view, item.isDescendant(of: root) else { return nil }
+        return item
+    }
+    var ringedNote: UUID? {
+        var v = ringed
+        while let u = v, !(u is UICollectionViewCell) { v = u.superview }
+        guard let cell = v as? UICollectionViewCell else { return nil }
+        while let u = v, !(u is UICollectionView) { v = u.superview }
+        guard let at = (v as? UICollectionView)?.indexPath(for: cell) else { return nil }
+        // ListScreen's sections: the pinned ones, if any, then the rest; a heading is not a row's index path there.
+        let shown = model.shownRows, pinned = shown.filter(\.pinned)
+        let sections = pinned.isEmpty ? [shown] : [pinned, shown.filter { !$0.pinned }]
+        guard sections.indices.contains(at.section), sections[at.section].indices.contains(at.item) else { return nil }
+        let row = sections[at.section][at.item]
+        // Checked against what the cell says, so a layout of iOS's own that counts otherwise deletes nothing.
+        guard cell.accessibilityLabel.map({ $0.contains(row.title) }) ?? true else { return nil }
+        return row.id
     }
 
     // MARK: the list's keys
@@ -117,7 +140,11 @@ import UIKit
         guard !rows.isEmpty else { return }
         let i = rows.firstIndex { $0.id == model.current?.id } ?? (by > 0 ? -1 : rows.count)
         let j = max(0, min(rows.count - 1, i + by))
-        if j != i { model.browse(rows[j].id) }
+        if j != i {
+            model.browse(rows[j].id)
+            // The keys stay with the split, so VoiceOver hears of no new focus.
+            UIAccessibility.post(notification: .announcement, argument: rows[j].title)
+        }
     }
 }
 

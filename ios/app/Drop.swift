@@ -138,10 +138,13 @@ import UniformTypeIdentifiers
                 return textRange
             }
             guard let tv = supporting as? NoteTextView, let editors else { return textRange }
-            let start = tv.offset(from: tv.beginningOfDocument, to: textRange.start)
-            let length = tv.offset(from: textRange.start, to: textRange.end)
             let string = attributedString.string
-            editors.replace(NSRange(location: start, length: length), with: string, in: tv, kind: moving ? .named("Drag") : .paste)
+            // A picture's text comes seconds later: the waiting paste followed what was typed meanwhile, UIKit's range need not.
+            var range = NSRange(location: tv.offset(from: tv.beginningOfDocument, to: textRange.start),
+                                length: tv.offset(from: textRange.start, to: textRange.end))
+            if !moving, let note = tv.note, let p = pendingDrops.first(where: { $0.note === note }) { range = p.range }
+            let start = range.location
+            editors.replace(range, with: string, in: tv, kind: moving ? .named("Drag") : .paste)
             finishMove()
             if let note = tv.note {
                 let consumed = pendingDrops.filter { $0.note === note }
@@ -248,7 +251,7 @@ import UniformTypeIdentifiers
             let types = p.registeredTypeIdentifiers
             for type in types {
                 guard let ut = UTType(type), [UTType.rtfd, .rtf, .html, .webArchive].contains(where: ut.conforms(to:)) else { continue }
-                if let d = await data(p, type), let s = Paste.plain(d, type) { return s }
+                if let d = await data(p, type), let s = Paste.plain(d, type), !Paste.blank(s) { return s }
             }
             for type in types {
                 guard let ut = UTType(type), ut.conforms(to: .pdf) else { continue }
