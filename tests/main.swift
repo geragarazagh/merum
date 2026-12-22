@@ -397,14 +397,12 @@ func testOrdinal() {
         let c = lib.newNote(); endEvent()
         typeAtEnd(lib, c, "c")
         lib.applyRemote(c, text: "C", modified: nil)
-        eq(um.undoActionName, "New Note", "the menu names what ⌘Z will do")
-        um.undo(); check(!lib.contains(c))
-        um.undo(); eq(b.text, "", "B's step undone; A's skipped"); eq(a.text, "remote aaaAAA")
+        eq(um.undoActionName, "Typing", "neither C's typing nor its making is undone over another device's text")
+        um.undo(); eq(b.text, "", "B's step undone; A's skipped"); eq(a.text, "remote aaaAAA"); check(lib.contains(c))
         um.undo()
-        eq(lib.notes.count, 1, "next: New Note of B")
-        um.undo(); eq(lib.notes.count, 0, "then New Note of A")
-        check(!um.canUndo)
-        um.redo(); um.redo(); eq(lib.notes.count, 2)
+        eq(lib.notes.map(\.text), ["remote aaaAAA", "C"], "next: New Note of B")
+        check(!um.canUndo, "A and C hold another device's text")
+        um.redo(); um.redo(); eq(lib.notes.count, 3); eq(b.text, "bbb")
         eq(a.text, "remote aaaAAA", "A's text untouched by redo")
     }
 
@@ -490,11 +488,10 @@ func testOrdinal() {
         edit(l3, taken, NSRange(location: 0, length: 0), "taken\nfrom elsewhere", .paste); endEvent()
         u3.undo(); eq(l3.notes.map(\.text), ["first"], "one undo takes the note and its text back")
         u3.redo(); eq(l3.notes.map(\.text), ["first", "taken\nfrom elsewhere"])
-        // The same event later changed from another device: the typing step goes, the menu still names the creation.
+        // The same event later changed from another device: its text is not undone with the note.
         let m = lib.notes[0]
         lib.applyRemote(m, text: "remote", modified: nil)
-        eq(um.undoActionName, "New Note", "the menu names what ⌘Z will do")
-        um.undo(); eq(lib.notes.count, 0)
+        check(!um.canUndo); eq(lib.notes.map(\.text), ["remote"])
         // Deleted on another device: its own steps go too, nothing on the stack does nothing.
         let l2 = Library(); let u2 = l2.history.undoManager
         let p = l2.newNote(); endEvent()
@@ -1759,9 +1756,11 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         // As a full disk: nothing can be made in the folder of texts.
         try! fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: d1.appendingPathComponent("Notes").path)
         edit(a!.lib, n, NSRange(location: 3, length: 0), " new"); await a!.run(); a!.lib.flush()
+        eq(a!.lib.trouble, "Not saved")
         eq(try! String(contentsOf: text, encoding: .utf8), "old"); eq(try! Data(contentsOf: sync), was, "sync.json waits for the text")
         try! fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: d1.appendingPathComponent("Notes").path)
         a!.lib.flush()
+        eq(a!.lib.trouble, nil)
         eq(try! String(contentsOf: text, encoding: .utf8), "old new", "written once there is room"); check(try! Data(contentsOf: sync) != was)
         // A pass that changes nothing writes nothing.
         a!.sync.fetchNow(); await a!.run(); a!.lib.flush()   // its own upload comes back, the token moves
@@ -1791,9 +1790,9 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         edit(a.lib, n, NSRange(location: 0, length: 0), "3"); await pause(0.5)
         let full = server.modifies
         edit(a.lib, n, NSRange(location: 0, length: 0), "4"); await pause(0.4)
-        eq(server.modifies, full, "no upload while iCloud is full")
+        eq(server.modifies, full, "no upload while iCloud is full"); eq(a.lib.trouble, "Not in iCloud: its storage is full")
         a.lib.delete([other]); for _ in 0..<30 where server.records[n.id]?.text != "4321x" { await pause(0.1) }
-        eq(server.records[other.id] == nil, true, "a delete goes"); eq(server.records[n.id]?.text, "4321x", "and makes room")
+        eq(server.records[other.id] == nil, true, "a delete goes"); eq(server.records[n.id]?.text, "4321x", "and makes room"); eq(a.lib.trouble, nil)
         a.sync.bigDelay = 0.8; a.sync.bigDelayMost = 1.6
         let big = String(repeating: "word ", count: 40_000)
         edit(a.lib, n, NSRange(location: 0, length: 0), big); await pause(0.1)

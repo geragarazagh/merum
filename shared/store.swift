@@ -138,9 +138,12 @@ import UIKit
     /// Jobs that failed, from the write queue to the main thread. While one waits here no later job writes sync.json.
     private final class Failures: @unchecked Sendable {   // both under `lock`
         private let lock = NSLock()
-        private var jobs: [Job] = []
-        func add(_ j: Job) { lock.lock(); jobs.append(j); lock.unlock() }
-        func take() -> [Job] { lock.lock(); defer { lock.unlock() }; let j = jobs; jobs = []; return j }
+        private var jobs: [Job] = [], full = false
+        func add(_ j: Job, _ e: Error) {
+            let posix = ((e as NSError).userInfo[NSUnderlyingErrorKey] as? NSError).map { $0.domain == NSPOSIXErrorDomain ? Int32($0.code) : 0 }
+            lock.lock(); jobs.append(j); full = (e as? CocoaError)?.code == .fileWriteOutOfSpace || posix == ENOSPC || posix == EDQUOT; lock.unlock()
+        }
+        func take() -> (jobs: [Job], full: Bool) { lock.lock(); defer { lock.unlock() }; let j = jobs; jobs = []; return (j, full) }
         var any: Bool { lock.lock(); defer { lock.unlock() }; return !jobs.isEmpty }
     }
     private let failures = Failures()
@@ -148,8 +151,11 @@ import UIKit
     var retryDelay: TimeInterval = 10
 
     /// What a failed job held is marked again; the texts are taken anew when it is written.
+    private(set) var trouble: String? { didSet { if trouble != oldValue { library?.post(.trouble) } } }
+
     private func absorbFailures() -> Bool {
-        let jobs = failures.take()
+        let (jobs, full) = failures.take()
+        if !jobs.isEmpty { trouble = full ? "Not saved: the disk is full" : "Not saved" }
         for j in jobs {
             texts.formUnion(j.texts.map(\.0)); bases.formUnion(j.bases.map(\.0))
             if j.meta != nil { meta = true }
@@ -159,7 +165,7 @@ import UIKit
         return !jobs.isEmpty
     }
 
-    private func retryFailed() { if absorbFailures() { schedule(after: retryDelay) } }
+    private func retryFailed() { if absorbFailures() { schedule(after: retryDelay) } else { trouble = nil } }
 
     private func write(wait: Bool) {
         timer?.cancel(); timer = nil
@@ -204,13 +210,13 @@ import UIKit
                 }
                 for (id, s) in job.bases where s == nil { try? fm.removeItem(at: text(baseDir, id)) }
             } catch {
-                failures.add(job)
+                failures.add(job, error)
             }
         }
         if wait { queue.sync(execute: run) } else { queue.async(execute: run) }
         if wait { retryFailed() } else {
-            queue.async { [failures] in
-                if failures.any { DispatchQueue.main.async { MainActor.assumeIsolated { self.retryFailed() } } }
+            queue.async { [failures, had = trouble != nil] in
+                if failures.any || had { DispatchQueue.main.async { MainActor.assumeIsolated { self.retryFailed() } } }
             }
         }
     }

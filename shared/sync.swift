@@ -153,6 +153,8 @@ struct Fields: OptionSet {
     private var holdUntil: Date?
     /// iCloud is full: only deletes go up before this (they make room).
     private var fullUntil: Date?
+    /// Said until something has gone up again (Library.trouble).
+    private(set) var trouble: String? { didSet { if trouble != oldValue { library.post(.trouble) } } }
     private var accountNotices = 0
     private var running = false
     private var again = false
@@ -305,7 +307,7 @@ struct Fields: OptionSet {
     }
 
     private func accountChanged() {
-        accountNotices += 1; paused = false; holdUntil = nil; fullUntil = nil
+        accountNotices += 1; paused = false; holdUntil = nil; fullUntil = nil; trouble = nil
         kick(fetch: true)
     }
 
@@ -511,6 +513,7 @@ struct Fields: OptionSet {
             schedule(after: backoff)
         case .quotaExceeded:
             fullUntil = Date().addingTimeInterval(600)
+            trouble = "Not in iCloud: its storage is full"
             schedule(after: 600)
         case .limitExceeded, .other:
             backoff = min(max(backoff * 2, 5), 300)
@@ -797,6 +800,7 @@ struct Fields: OptionSet {
                 case .saved(let meta, let tag):
                     progress = true
                     metas[id] = meta; tags[id] = tag
+                    trouble = nil
                     sentNew.remove(id)
                     // Deleted, or left empty, while its first upload travelled: its delete goes next.
                     if library.note(id: id) == nil { deletes.insert(id) }

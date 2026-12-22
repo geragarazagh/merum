@@ -127,7 +127,8 @@ Keep both objects alive (the library holds them weakly).
   being composed). Typing coalesces as NSTextView's does, Delete after typing included. The Edit menu always names
   what ⌘Z will do: a note's own steps (created, renamed) leave the stack when the note goes without an undo step
   (`leave`, deleted on another device), and a group holding a whole-note step is named after it (a new note and its
-  first key in one event: «Undo New Note», still true once another device's change drops the typing). As a last
+  first key in one event: «Undo New Note»). Once another device's text is in a note, its making is no longer undone:
+  that would delete the other device's writing everywhere (`othersWrote`). As a last
   guard a group that finds nothing to do is passed over; each ⌘Z pops at least one group, so it ends within the stack's
   depth. The history keeps its own stack (an array of groups, one per run-loop pass, as NSUndoManager groups by event);
   `undoManager` is an UndoManager subclass that shows it to AppKit and UIKit (canUndo, names, undo, redo, the undo

@@ -168,7 +168,7 @@ private struct Parked {
     /// The whole note's last counts, and while text is selected the selection's: the line shows the latter over the former.
     private var whole: Facts? { didSet { showCounts() } }
     private var part: Facts? { didSet { if part != oldValue { showCounts() } } }
-    private func showCounts() { counter.stringValue = (part ?? whole)?.line ?? "" }
+    func showCounts() { counter.stringValue = [library.trouble, (part ?? whole)?.line].compactMap { $0 }.joined(separator: " · ") }
     var onEdited: ((Note) -> Void)?
 
     func recount(after delay: Double) {

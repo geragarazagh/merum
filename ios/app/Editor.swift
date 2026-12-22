@@ -327,6 +327,8 @@ final class EditorDock: UIView {
     }
 
     func showFacts(_ facts: Facts?) { bar.facts = facts; line.facts = facts }
+    /// In the counter's place while it stands (Library.trouble): the narrow line has room for one of the two.
+    func showTrouble(_ words: String?) { bar.trouble = words; line.trouble = words }
 
     // MARK: the iPad's two columns
 
@@ -1372,6 +1374,7 @@ final class KeyboardBar: UIInputView {
     private let fade = Fade()
     private let solid = UIView()
     var facts: Facts? { didSet { if facts != oldValue { update() } } }
+    var trouble: String? { didSet { if trouble != oldValue { update() } } }
     private static let side: CGFloat = 16, gap: CGFloat = 8, size: CGFloat = 44
     static let height: CGFloat = 56
     var compose: () -> Void
@@ -1510,9 +1513,9 @@ final class KeyboardBar: UIInputView {
         let room = safeAreaLayoutGuide.layoutFrame.width - 2 * (KeyboardBar.side + KeyboardBar.size + KeyboardBar.gap)
         let font = KeyboardBar.font(for: traitCollection)
         if label.font != font { label.font = font }
-        let text = KeyboardBar.fit(facts, width: room, font: font)
+        let text = trouble ?? KeyboardBar.fit(facts, width: room, font: font)
         if label.text != text { label.text = text }
-        label.accessibilityLabel = facts.map { $0.lines.joined(separator: ", ") }
+        label.accessibilityLabel = trouble ?? facts.map { $0.lines.joined(separator: ", ") }
     }
 
     /// The counter's font: caption at the person's text size, capped at the largest standard one.
@@ -1590,6 +1593,7 @@ final class CounterLine: UIView {
     static let height: CGFloat = 44
     private static let side: CGFloat = 20
     var facts: Facts? { didSet { if facts != oldValue { update() } } }
+    var trouble: String? { didSet { if trouble != oldValue { update() } } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1628,8 +1632,8 @@ final class CounterLine: UIView {
     private func update() {
         let font = KeyboardBar.font(for: traitCollection)
         if label.font != font { label.font = font }
-        let text = KeyboardBar.fit(facts, width: safeAreaLayoutGuide.layoutFrame.width - 2 * CounterLine.side, font: font)
+        let text = trouble ?? KeyboardBar.fit(facts, width: safeAreaLayoutGuide.layoutFrame.width - 2 * CounterLine.side, font: font)
         if label.text != text { label.text = text }
-        label.accessibilityLabel = facts.map { $0.lines.joined(separator: ", ") }
+        label.accessibilityLabel = trouble ?? facts.map { $0.lines.joined(separator: ", ") }
     }
 }

@@ -179,6 +179,8 @@ extension NSToolbarItem.Identifier {
             app?.menus.refreshNotes()
         case .settings?:
             editor.textSizeChanged()
+        case .trouble?:
+            editor.showCounts()
         case .text(let n, _, _)?:
             list.reloadTitle(of: n)
             list.libraryChanged()

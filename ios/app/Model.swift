@@ -529,6 +529,8 @@ struct Row: Identifiable, Hashable {
             ascending = library.ascending
             textSize = library.textSize
             editors.applyTextSize()
+        case .trouble:
+            editors.showTrouble(library.trouble)
         case .text(let n, _, _):
             // Another device's text: its row, unless it is the open one, which follows its storage (freshenOpenRow).
             if n !== open, let i = rows.firstIndex(where: { $0.id == n.id }) { rows[i] = Model.row(n) }

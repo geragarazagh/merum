@@ -17,6 +17,8 @@ import UIKit
         /// One note's text changed from outside the text view (another device): `range` is the new text's range in
         /// the note, `delta` the change in length. Undo and redo do not post this; they call `History.reveal`.
         case text(Note, range: NSRange, delta: Int)
+        /// `trouble` came or went.
+        case trouble
         /// sort or ascending (here or from another device), or textSize (this device's own).
         case settings
     }
@@ -337,6 +339,10 @@ import UIKit
         fromCloud = false
     }
     private var fromCloud = false
+
+    /// What keeps the notes from where they belong, in a few words for the counts line; nil nearly always. Only what
+    /// stands until the person does something: a full disk, a full iCloud. No network is no trouble: it passes.
+    var trouble: String? { store?.trouble ?? sync?.trouble }
 
     /// Whether a character is being composed in the note (an input method's marked text), set by the UI: another
     /// device's change waits for its end.
