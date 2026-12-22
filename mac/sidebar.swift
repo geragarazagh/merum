@@ -99,7 +99,8 @@ extension NSPasteboard.PasteboardType {
         func stop() { lock.lock(); stopped = true; lock.unlock() }
         var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
     }
-    /// While a search is typed the notes that came, or changed, are asked too (a moment later: a text may be coming in
+    /// While a search is typed the notes that came, or that another device changed, are asked too (not what is typed here:
+    /// a note would leave the list under the person's hands) (a moment later: a text may be coming in
     /// key by key).
     private var researching: DispatchWorkItem?
     func libraryChanged() {
@@ -114,10 +115,11 @@ extension NSPasteboard.PasteboardType {
     /// Names and texts by the core's one rule (shared/search.swift: every word, any order, case and accents); a ten-million-character note takes
     /// about a third of a second, so the texts are searched off the main thread on copies and the list follows.
     func search(_ q: String) {
-        query = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed != query { whenFound = nil }
+        query = trimmed
         generation += 1
         let gen = generation
-        whenFound = nil
         searching?.stop()   // a search no longer wanted gives the queue up at its next note
         let mine = Stopped()
         searching = mine
@@ -143,12 +145,17 @@ extension NSPasteboard.PasteboardType {
         }
     }
 
+    /// The match left selected in the text while the list has the keys (MainWindow.focusEditor).
+    var revealed: NSRange?
+
     /// After a note was opened from a search: its first match selected and shown, as Notes shows what was searched.
     func revealMatch(in t: NSTextView) {
         guard !query.isEmpty, let title = library.notes.first(where: { $0.id == openID })?.title,
               let r = Search(query).place(title: title, text: t.string as NSString) else { return }
         // With the keys in the text the caret stands after the match: selected, the next key would replace the word.
-        t.setSelectedRange(t.window?.firstResponder === t ? NSRange(location: NSMaxRange(r), length: 0) : r)
+        let typing = t.window?.firstResponder === t
+        t.setSelectedRange(typing ? NSRange(location: NSMaxRange(r), length: 0) : r)
+        revealed = typing ? nil : r
         t.scrollRangeToVisible(r)
         t.showFindIndicator(for: r)
     }

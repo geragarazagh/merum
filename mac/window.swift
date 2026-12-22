@@ -204,6 +204,8 @@ extension NSToolbarItem.Identifier {
 
     /// Shows a note; the one left, if it was left empty, goes (Library.leave).
     func open(_ note: Note, focus: Bool) {
+        // A row that waits for a rename to end can be of a note deleted meanwhile: what was typed into it would be nowhere.
+        guard library.contains(note) else { return }
         let old = current
         library.lastOpen = note.id
         list.openID = note.id
@@ -215,7 +217,11 @@ extension NSToolbarItem.Identifier {
     }
 
     func focusEditor() {
-        if let t = editor.textView { window?.makeFirstResponder(t) }
+        guard let t = editor.textView else { return }
+        // The match shown while the keys were in the list: selected still, the next key would replace it.
+        if let r = list.revealed, r == t.selectedRange() { t.setSelectedRange(NSRange(location: NSMaxRange(r), length: 0)) }
+        list.revealed = nil
+        window?.makeFirstResponder(t)
     }
 
     /// The caret of the note open at the last quit, put back at launch.
@@ -509,10 +515,16 @@ extension NSToolbarItem.Identifier {
 
     /// The open note's row follows its typing (date edited, the beginning of the text) a moment after a pause.
     private var rowRefresh: DispatchWorkItem?
+    private var editedRows: Set<UUID> = []
     private func edited(_ n: Note) {
         rowRefresh?.cancel()
-        let w = DispatchWorkItem { [weak self, weak n] in
-            MainActor.assumeIsolated { if let n { self?.list.reloadTitle(of: n) } }
+        editedRows.insert(n.id)
+        let w = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                for id in self.editedRows { if let n = self.library.note(id: id) { self.list.reloadTitle(of: n) } }
+                self.editedRows = []
+            }
         }
         rowRefresh = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: w)

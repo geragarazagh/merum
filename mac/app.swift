@@ -228,6 +228,8 @@ import AppKit
 
     /// Hides the app as ⌘H does: macOS gives the focus back to the app that was in front before.
     func hide() {
+        // A name half typed is taken, as a click elsewhere takes it: the list waits for its end.
+        if main.list.isRenaming { main.window?.makeFirstResponder(main.list.table) }
         library.flush()
         shown = false
         showing = nil

@@ -405,7 +405,7 @@ func parseShortcut(_ s: String) -> Shortcut? {
                 range = NSRange(location: n.storage.length, length: 0); string = new
             } else {
                 // A command that failed upstream, an unset variable: not a wish to empty the note.
-                guard !new.isEmpty else { return .error("Nothing to write: standard input is empty. (delete removes a note.)") }
+                guard !Paste.blank(new) else { return .error("Nothing to write: standard input is empty. (delete removes a note.)") }
                 // The smallest replacement, as a change from another device is applied: the caret and scroll of the note
                 // on screen stay, and the undo step holds only what changed.
                 guard let r = Diff.minimalReplacement(from: n.storage.mutableString, to: new as NSString) else { return .none }
@@ -745,7 +745,7 @@ private func argumentsValid(_ cmd: String, _ a: [String]) -> Bool {
     if CommandServer.answering { return }
     // One caller at a time: a second `open` that finds the app still starting is a click on its icon to it, and the
     // window came up over whatever the person was typing in.
-    let lock = open(FileManager.default.temporaryDirectory.appendingPathComponent(bundleID + ".start").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    let lock = open(appBundle.bundlePath + "/Contents/Info.plist", O_RDONLY | O_CLOEXEC)   // only locked: nothing is left behind
     if lock >= 0 { flock(lock, LOCK_EX) }
     defer { if lock >= 0 { close(lock) } }
     func wait() {
