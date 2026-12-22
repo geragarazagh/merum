@@ -440,6 +440,10 @@ func parseShortcut(_ s: String) -> Shortcut? {
             // Library.move takes a table's drop row: the note goes before the note now at that row.
             lib.move([n], toIndex: to > from ? to + 1 : to)
             lib.flush()
+            // Pinned notes stand first and the rest after them: a note stops at its group's edge, and says so.
+            guard let now = lib.notes.firstIndex(where: { $0 === n }), now == to else {
+                return .error("\(n.pinned ? "Pinned notes stand first" : "Notes that are not pinned stand after the pinned ones"): the note is number \((lib.notes.firstIndex { $0 === n } ?? 0) + 1).")
+            }
             return .none
         case "undo", "redo":
             let m = lib.history.undoManager
