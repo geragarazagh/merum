@@ -63,14 +63,20 @@ One `Library` object per process owns everything; the UI only reads it and calls
 - `Store`: files in one removable place. Mac `~/Library/Application Support/Merum/`, iPhone the app container's
   Application Support/Merum. `notes.json` (metadata, sort), `Notes/<id>.txt` (UTF-8 text, one file per note),
   `sync.json` (CloudKit state). Writes are atomic, debounced, off the main thread from a snapshot of the text, and
-  flushed on hide, background and quit. Nothing else is written anywhere (no caches, no logs).
+  flushed on hide, background and quit. Nothing else is written anywhere (no caches, no logs) but an upload's or a
+  Save…'s temporary file, removed after use and, if the app was killed before that, at the next launch.
+  A write that fails (a full disk) is kept and tried again every 10 s, and sync.json waits for it. A file that is there
+  and cannot be read is set aside as `<name>.unreadable-<time>` before anything is written in its place. On iOS,
+  before the first unlock after a restart (a silent push may start the app then) the files cannot be read:
+  `Store.locked`, nothing is loaded, written or synced until `Library.loadIfLocked()` succeeds (`Merum.unlock`).
 - `Sync` (CloudKit, private database, zone `Notes`, record type `Note`): fields `title`, `created`, `modified`,
   `position`, `renamed`, and the text as `text` (String) while under a size safe for a record, else as `textAsset`
-  (CKAsset file) with `text` empty. Uploads debounce after edits; changes come by a silent push on the zone
+  (CKAsset file) with `text` empty. Uploads go shortly after edits; changes come by a silent push on the zone
   (`CKRecordZoneSubscription`, content-available) and by a fetch whenever the window is shown or the app comes
   forward. A change from another device is applied to the note's `storage` as the smallest replacement (common
   prefix and suffix kept), so the caret and scroll of an open note stay where they were. Conflicts never lose
-  text: a three-way merge against the last synced text; overlapping changes keep both versions. No iCloud account,
+  text: a three-way merge against the last synced text; overlapping changes keep both versions, whole lines, and a word or a number changed on both sides counts as
+  overlapping (never letters or digits of the two mixed). No iCloud account,
   no network: everything works locally and catches up later. Sort settings sync through the key-value store;
   text size is each device's own (notes.json), by the owner's word 2026-11-25.
 - `Paste`: everything put into a note becomes text. Files (copied, dragged) become their full paths, one per line.
@@ -134,17 +140,25 @@ Keep both objects alive (the library holds them weakly).
 - `Store(dir:)`: `Store.defaultDirectory` = Application Support/Merum. Files: `notes.json`, `Notes/<id>.txt`,
   `sync.json`, and `Base/<id>.txt` (deviation: the text as last synced, only for notes whose edits have not reached
   iCloud yet, so a three-way merge after a quit still has its base; deleted once the upload lands). Writes one second
-  after the first change of a burst.
+  after the first change of a burst. The bases go to disk before the texts: at `Sync.start` a base beside a different
+  text marks the note as edited, so a kill before sync.json was written loses no upload.
 - `Sync`: `setForeground(true/false)` (call true when the Mac window is shown / the iPhone app becomes active, false
   when hidden / in the background: in front it fetches at once and every 15 s, as silent pushes are throttled and
   once took over 90 s), `fetchNow()`, `handlePush(userInfo) -> Bool` (the app registers for remote
   notifications and passes them on; the subscription is silent, content-available), `Sync.available`. Deviations: a
   note deleted on one device and edited on the other comes back with the edits (never lose text); a record whose text
-  is too big to be inline (`Sync.inlineLimit`, 500 000 UTF-8 bytes) carries it in `textAsset`; uploads 1.5 s after the
-  last edit (5 s for big texts). The three-way merge runs off the main thread when local and remote together reach 200 000 units (10 M
+  is too big to be inline (`Sync.inlineLimit`, 500 000 UTF-8 bytes) carries it in `textAsset`; uploads 1.5 s after an
+  edit and so on while typing goes on; a big text 5 s after the last key, once a minute at the longest. Leaving the
+  app (iPhone) sends what waits at once, `sendNow()`, under a background task. The three-way merge runs off the main thread when local and remote together reach 200 000 units (10 M
   characters: ~40 ms, both sides rewritten: ~0.7 s) and is applied only if the note was not typed into meanwhile,
   else merged again from the new text: no conflict stalls typing. Another iCloud account signed in (decided): sync
-  starts over against it, local notes stay and go up to it; nothing is ever lost.
+  starts over against it, local notes stay and go up to it; nothing is ever lost. The fields have a mark each (`Fields`): a pin here does not
+  send an old name over a rename made elsewhere. Records whose text has not come (`missing`) are kept in sync.json, as
+  the token past them is. A record that cannot be read (`unread`) is not one that is gone. What was sent with no answer
+  yet (`sentNew`, `sentDeletes`) is remembered, so an undo or a delete made meanwhile, or after a lost answer, holds.
+  A time CloudKit names is waited out (`holdUntil`); with iCloud full only deletes go for ten minutes (`fullUntil`).
+  A build without iCloud on a folder that has a sync.json runs `Sync` over `NoCloud`: nothing goes anywhere, its edits
+  are marked for the build that syncs.
 - Record field `pinned` Int(64) 0/1 beside the others; a record without it (made before pinning) reads as unpinned.
   notes.json keeps `pinned` per note.
 - What a client may delete in iCloud (2026-11-25, after records vanished in tests): only a record of a note it holds
@@ -181,7 +195,7 @@ Keep both objects alive (the library holds them weakly).
   declare 30 000 x 30 000 px and killed the app on an iPhone or iPad (security pass 2026-12-14).
 - A paste that waits (a picture read by Vision: ~0.4 s, over a minute the first time after a restart while Vision
   prepares its model): `await library.paste(content, into: note, replacing: selection) -> NSRange?` does it all; or
-  `beginPaste(in:replacing:) -> PendingPaste`, then `finishPaste(_:with:)` / `cancelPaste(_:)`. Meanwhile the person
+  `beginPaste(in:replacing:) -> PendingPaste` (several at one place land in the order they were pasted), then `finishPaste(_:with:)` / `cancelPaste(_:)`. Meanwhile the person
   types and switches notes freely: the paste's place follows every edit (typing at that very place stays after it,
   as typed later), the note is not dropped as empty by `leave`, the text goes in as one undo step «Paste» where the
   paste was made (over the selection it was made on, unless that text was edited meanwhile: then nothing is removed);
@@ -204,6 +218,9 @@ Keep both objects alive (the library holds them weakly).
   («1,234 Characters», …: the iPhone's bar is `lines.joined(separator: " · ")`). While text is selected both apps
   count the selection with `Facts.of(selection:)` and the line says «Selected: …»; the note's own counts are kept and
   come back at once (`countSelection`, EditorController and Model).
+- `Library.willSettle(storage)`: called by both editors in willProcessEditing before they write attributes, so a waiting
+  paste follows the characters edited, not the paragraphs restyled. `Library.composing` (set by the editors): another
+  device's change waits while a character is being composed. `Library.aroundRemote`: the iPhone tells the keyboard of it.
 - `Direction` (shared/direction.swift, the one copy): each paragraph's base writing direction by UBA P2/P3 (its first
   strong letter, isolates skipped; none: left to right), set as an explicit paragraph style, so a paragraph that begins
   in Hebrew or Arabic sits at the right edge on both platforms (TextKit 1 left it at the left). Both editors call
