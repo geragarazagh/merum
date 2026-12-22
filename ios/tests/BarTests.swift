@@ -95,6 +95,9 @@ import XCTest
         XCTAssertEqual(KeyboardBar.fit(f, width: 10, font: font), KeyboardBar.compact(f))
         XCTAssertTrue(KeyboardBar.full(Facts(characters: 3230, words: 660, tokens: 810)).hasSuffix(" chars · 660 words · ≈\u{00A0}810 tokens"))
         XCTAssertEqual(KeyboardBar.full(Facts(characters: 1, words: 1, tokens: 1)), "1 char · 1 word · ≈\u{00A0}1 token")
+        var part = Facts(characters: 24, words: 4, tokens: 7)
+        part.selected = true
+        XCTAssertEqual(KeyboardBar.full(part), "Selected: 24 chars · 4 words · ≈\u{00A0}7 tokens")
         XCTAssertEqual(KeyboardBar.fit(nil, width: 100, font: font), " ")
     }
 }

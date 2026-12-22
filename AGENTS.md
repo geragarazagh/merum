@@ -192,7 +192,9 @@ Keep both objects alive (the library holds them weakly).
   `await Facts.of(note.textSnapshot) -> Facts?` counts off the main thread and returns nil when the calling task was
   cancelled (cancel the previous count on each edit; 10 M characters: ~0.5 s off the main thread, given up within
   ~20 ms). `line` «24 characters · 4 words · ≈ 7 tokens» (Copia's line, lowercase), `lines` capitalised
-  («1,234 Characters», …: the iPhone's bar is `lines.joined(separator: " · ")`).
+  («1,234 Characters», …: the iPhone's bar is `lines.joined(separator: " · ")`). While text is selected both apps
+  count the selection with `Facts.of(selection:)` and the line says «Selected: …»; the note's own counts are kept and
+  come back at once (`countSelection`, EditorController and Model).
 - `Direction` (shared/direction.swift, the one copy): each paragraph's base writing direction by UBA P2/P3 (its first
   strong letter, isolates skipped; none: left to right), set as an explicit paragraph style, so a paragraph that begins
   in Hebrew or Arabic sits at the right edge on both platforms (TextKit 1 left it at the left). Both editors call

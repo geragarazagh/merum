@@ -1906,6 +1906,11 @@ func oldFacts(_ s: String) -> (Int, Int, Int) {
         eq(Facts("a").lines, ["1 Character", "1 Word", "≈\u{00A0}1 Token"])
         eq(Facts("e\u{301}👍🏽 щ").characters, 4, "what a person sees as one character counts once")
         eq(Facts.roundUp(2416), 2450); eq(Facts.roundUp(19941), 20000)
+        let part = await Facts.of(selection: ["well-known" as NSString, "fact" as NSString, "Привет" as NSString])
+        eq(part.map { [$0.characters, $0.words, $0.tokens] }, [20, 3, 6], "the pieces of a selection: each ends its own word")
+        eq(part?.line, "Selected: 20 characters · 3 words · ≈\u{00A0}6 tokens")
+        eq(part?.lines, ["Selected: 20 Characters", "3 Words", "≈\u{00A0}6 Tokens"])
+        check(part != Facts(characters: 20, words: 3, tokens: 6), "a selection's counts are not the note's, even when equal")
         var g = SystemRandomNumberGenerator()
         let pool = Array("abc Привет 'ё-’ 12 😀👍🏽\n\te\u{301}")
         for _ in 0..<500 {
