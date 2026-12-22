@@ -129,6 +129,16 @@ enum Outcome {
         return notes.firstIndex { $0.title == sel } ?? notes.firstIndex { $0.title.caseInsensitiveCompare(sel) == .orderedSame }
     }
 
+    /// Before a change to one note: a name that two notes carry names neither. nil when `sel` names one or none.
+    static func ambiguous(_ lib: Library, _ sel: String) -> String? {
+        guard let n = find(lib, sel), n.id != UUID(uuidString: sel) else { return nil }
+        let place = Int(sel).map { $0 >= 1 && $0 <= lib.notes.count && lib.notes[$0 - 1] === n } ?? false
+        guard !place else { return nil }
+        let same = lib.notes.enumerated().filter { n.title == sel ? $0.element.title == sel : $0.element.title.caseInsensitiveCompare(sel) == .orderedSame }
+        guard same.count > 1 else { return nil }
+        return "\(same.count) notes are named \(oneLine(sel)): \(same.map { String($0.offset + 1) }.joined(separator: ", ")). Use the number or the id."
+    }
+
     static func notes(_ lib: Library, _ sels: [String]) -> Result<[Note], CLIError> {
         var out: [Note] = []
         for s in sels {
@@ -151,8 +161,17 @@ enum Outcome {
         return .ok(Data(s.utf8))
     }
 
-    /// A name on one line of a table (a name can't hold a line break, but a tab would shift the columns).
-    private static func oneLine(_ s: String) -> String { s.replacingOccurrences(of: "\t", with: " ") }
+    /// A name for a line of a terminal: a tab would shift the columns, and an escape sequence in a pasted name would be
+    /// obeyed (control characters, the line and paragraph separators and the bidi overrides each as a space).
+    nonisolated static func oneLine(_ s: String) -> String {
+        String(String.UnicodeScalarView(s.unicodeScalars.map { u in
+            switch u.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator: " "
+            case .format where (0x202A...0x202E).contains(u.value) || (0x2066...0x2069).contains(u.value): " "
+            default: u
+            }
+        }))
+    }
 
     static func cat(_ lib: Library, _ sels: [String]) -> Outcome {
         let picked: [Note]
@@ -166,7 +185,7 @@ enum Outcome {
         // As head(1) does for several files: a header line, the text, a blank line between.
         var out = Data()
         for (i, n) in picked.enumerated() {
-            out += Data(((i > 0 ? "\n" : "") + "==> \(n.title) <==\n").utf8)
+            out += Data(((i > 0 ? "\n" : "") + "==> \(oneLine(n.title)) <==\n").utf8)
             let text = Store.utf8(n.textSnapshot)
             out += text
             if let last = text.last, last != 0x0A { out += Data("\n".utf8) }
@@ -363,6 +382,10 @@ func parseShortcut(_ s: String) -> Shortcut? {
         let usageError = Outcome.error(usage)
         // The CLI checks before it sends; checked again here, since any local process can write to the port.
         guard argumentsValid(cmd, a) else { return usageError }
+        // Nothing is changed, least of all deleted, on a guess.
+        if ["write", "append", "rename", "pin", "unpin", "delete", "move"].contains(cmd) {
+            for s in ["rename", "move"].contains(cmd) ? Array(a.prefix(1)) : a { if let why = Commands.ambiguous(lib, s) { return .error(why) } }
+        }
 
         switch cmd {
         case "list": return Commands.list(lib, json: a == ["--json"])
@@ -372,7 +395,7 @@ func parseShortcut(_ s: String) -> Shortcut? {
         case "new":
             let title = Commands.new(lib, text: text(), name: a.first)
             lib.flush()
-            return .line(title)
+            return .line(Commands.oneLine(title))
         case "write", "append":
             guard let n = note(a[0]) else { return .error("No note \(a[0]).") }
             let new = text()
@@ -381,6 +404,8 @@ func parseShortcut(_ s: String) -> Shortcut? {
                 guard !new.isEmpty else { return .none }
                 range = NSRange(location: n.storage.length, length: 0); string = new
             } else {
+                // A command that failed upstream, an unset variable: not a wish to empty the note.
+                guard !new.isEmpty else { return .error("Nothing to write: standard input is empty. (delete removes a note.)") }
                 // The smallest replacement, as a change from another device is applied: the caret and scroll of the note
                 // on screen stay, and the undo step holds only what changed.
                 guard let r = Diff.minimalReplacement(from: n.storage.mutableString, to: new as NSString) else { return .none }
@@ -641,6 +666,8 @@ func parseShortcut(_ s: String) -> Shortcut? {
         // Until the app has gone, so a start right after finds none.
         let until = Date().addingTimeInterval(10)
         while CommandServer.answering && Date() < until { usleep(50_000) }
+        // A panel or a question is open: the app stays until it is answered.
+        if CommandServer.answering { fail("Merum did not quit.") }
     }
     emit(out)
 }
@@ -716,6 +743,22 @@ private func argumentsValid(_ cmd: String, _ a: [String]) -> Bool {
 /// Starts the app in the background (as Open at Login does) and waits until it answers.
 @MainActor private func startApp(data: String?) {
     if CommandServer.answering { return }
+    // One caller at a time: a second `open` that finds the app still starting is a click on its icon to it, and the
+    // window came up over whatever the person was typing in.
+    let lock = open(FileManager.default.temporaryDirectory.appendingPathComponent(bundleID + ".start").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    if lock >= 0 { flock(lock, LOCK_EX) }
+    defer { if lock >= 0 { close(lock) } }
+    func wait() {
+        // The first launch after an install can take Gatekeeper's and iCloud's time; 30 s is the outer limit.
+        let until = Date().addingTimeInterval(30)
+        while !CommandServer.answering {
+            if Date() > until { fail("Merum did not start.") }
+            usleep(50_000)
+        }
+    }
+    if CommandServer.answering { return }
+    // On its way up already (Open at Login): its port comes with the end of its launch.
+    if NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).contains(where: { $0 != .current && !$0.isFinishedLaunching && !$0.isTerminated }) { wait(); return }
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
     var args = ["-g", appBundle.bundlePath, "--args", "--background"]
@@ -723,12 +766,7 @@ private func argumentsValid(_ cmd: String, _ a: [String]) -> Bool {
     p.arguments = args
     do { try p.run() } catch { fail("Merum could not be started: \(error.localizedDescription)") }
     p.waitUntilExit()
-    // The first launch after an install can take Gatekeeper's and iCloud's time; 30 s is the outer limit.
-    let until = Date().addingTimeInterval(30)
-    while !CommandServer.answering {
-        if Date() > until { fail("Merum did not start.") }
-        usleep(50_000)
-    }
+    wait()
 }
 
 @MainActor private func printStatus(_ s: [String: Any], json: Bool) -> Never {
@@ -741,7 +779,7 @@ private func argumentsValid(_ cmd: String, _ a: [String]) -> Bool {
         // A true or false (CFBoolean), not a number that happens to be 0 or 1.
         if CFGetTypeID(v as CFTypeRef) == CFBooleanGetTypeID(), let b = v as? Bool {
             shown = ["running", "shown", "iCloud", "synced"].contains(k) ? (b ? "yes" : "no") : (b ? "on" : "off")
-        } else { shown = "\(v)" }
+        } else { shown = Commands.oneLine("\(v)") }
         out += "\(k): \(shown)\n"
     }
     emit(Data(out.utf8))
