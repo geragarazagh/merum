@@ -9,6 +9,13 @@ Four are working drafts, each alone on its branch from `4c6b974`. Their shared l
 the AppKit, SwiftUI and UIKit files were checked for syntax only, so a first build may show a compile error. Each commit
 message says how to try its function by hand.
 
+To try one on a Mac, give the test copy a folder of its own, so it runs on notes made for the trial:
+
+```sh
+git switch draft/found-line && ./test && TEST=1 ./build && mkdir -p ~/Desktop/merum-try
+open "Merum Test.app" --args --data ~/Desktop/merum-try
+```
+
 ## Drafted
 
 **1. The line that was found** · `draft/found-line` · Mac, iPhone, iPad
