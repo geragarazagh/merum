@@ -51,7 +51,7 @@ private func emit(_ data: Data) -> Never {
 private let usage = """
 Usage: \(cliName) list [--json]                  the notes in the app's order: number, name, characters, date edited, pinned
        \(cliName) cat NOTE... | cat --all       a note's text exactly as stored (several: each under «==> name <==»)
-       \(cliName) search TEXT [--json]          notes whose name or text holds TEXT (any case and accents, as the app's search)
+       \(cliName) search TEXT [--json]          notes that hold every word of TEXT (any order, case and accents, as the app's search)
        \(cliName) new [NAME] < text             a new note from standard input, last in the manual order; prints its name
        \(cliName) write NOTE < text             replaces the note's text with standard input (one undo step)
        \(cliName) append NOTE < text            adds standard input at the end of the note (one undo step)
@@ -175,23 +175,22 @@ enum Outcome {
     }
 
     static func search(_ lib: Library, _ query: String, json asJSON: Bool) -> Outcome {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return .error("Nothing to search for.") }
-        let opts: NSString.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        let wanted = Search(query)
+        guard !wanted.isEmpty else { return .error("Nothing to search for.") }
+        let notes = lib.notes.map { ($0.id, $0.title, $0.textSnapshot) }
+        let found = wanted.find(in: notes)
         var items: [[String: Any]] = []
         var plain = ""
-        for (i, n) in lib.notes.enumerated() {
-            let text = n.textSnapshot
-            let inName = n.title.range(of: q, options: opts) != nil
-            // Each line that holds the text, numbered from 1 as grep -n does; at most 20, each shown as up to 300 characters
-            // around its first match. One pass over the text: a note of ten million characters may be one line, so a line is
-            // never measured whole per match (that held the app for minutes, 2026-12-09).
+        for (i, (id, title, text)) in notes.enumerated() where found.contains(id) {
+            let inName = wanted.place(title: title, text: title as NSString) != nil
+            // Each line that holds the words just as typed, or any of them where they never stand so, numbered from 1 as
+            // grep -n does; at most 20, each shown as up to 300 characters around its first match. One pass over the text: a
+            // note of ten million characters may be one line, so a line is never measured whole per match (that held the
+            // app for minutes, 2026-12-09).
             var lines: [[String: Any]] = [], count = 0
-            var from = 0, lineNo = 1, lineStart = 0, scanned = 0, listed = 0
+            var lineNo = 1, lineStart = 0, scanned = 0, listed = 0
             let breaks = CharacterSet.newlines
-            while from < text.length {
-                let r = text.range(of: q, options: opts, range: NSRange(location: from, length: text.length - from))
-                guard r.location != NSNotFound else { break }
+            for r in wanted.places(title: title, text: text) {
                 count += 1
                 while scanned < r.location {
                     let b = text.rangeOfCharacter(from: breaks, options: [], range: NSRange(location: scanned, length: r.location - scanned))
@@ -210,11 +209,9 @@ enum Outcome {
                     let shown = (start > lineStart ? "…" : "") + text.substring(with: piece) + (stop < lineEnd ? "…" : "")
                     lines.append(["line": lineNo, "text": shown])
                 }
-                from = NSMaxRange(r)
             }
-            guard inName || count > 0 else { continue }
-            items.append(["number": i + 1, "name": n.title, "id": n.id.uuidString, "inName": inName, "matches": count, "lines": lines])
-            plain += "\(i + 1)\t\(oneLine(n.title))\t\(count)\n"
+            items.append(["number": i + 1, "name": title, "id": id.uuidString, "inName": inName, "matches": count, "lines": lines])
+            plain += "\(i + 1)\t\(oneLine(title))\t\(count)\n"
         }
         return .ok(asJSON ? json(items) + Data("\n".utf8) : Data(plain.utf8))
     }

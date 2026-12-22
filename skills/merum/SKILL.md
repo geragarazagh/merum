@@ -28,7 +28,7 @@ A NOTE is its number in the list (from 1), its name (exact, then any case) or it
 merum-cli list [--json]                 # number, name, length in UTF-16 units, date edited, pinned
 merum-cli cat 1                         # the text exactly as stored
 merum-cli cat --all                     # every note, each under «==> name <==»
-merum-cli search "invoice" [--json]     # name or text, any case and accents; --json gives the matching lines
+merum-cli search "invoice" [--json]     # every word, any order, in name or text; --json gives the matching lines
 pbpaste | merum-cli new ["Meeting"]     # a new note, last in the manual order; prints its name
 printf '%s' "$TEXT" | merum-cli write "Meeting"    # replaces the text
 printf '\n%s' "$MORE" | merum-cli append "Meeting"  # adds at the end

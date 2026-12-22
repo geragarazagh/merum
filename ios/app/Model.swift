@@ -60,7 +60,7 @@ struct Row: Identifiable, Hashable {
     /// The open note's characters, words and tokens (counted off the main thread; nil while counting).
     private(set) var facts: Facts? { didSet { editors?.showFacts(facts) } }
     @ObservationIgnored private var factsTask: Task<Void, Never>?
-    /// The list's search: names and texts that contain it (case and diacritics ignored).
+    /// The list's search: names and texts that hold its words (the core's rule, shared/search.swift).
     var query = "" { didSet { if query != oldValue { search() } } }
     private(set) var found: Set<UUID>?
     /// Note List Search (⌃⌘F, the iPad's menu bar): each request puts the keys in the list's search field (ListSearch).
@@ -177,20 +177,12 @@ struct Row: Identifiable, Hashable {
 
     private func search() {
         searchTask?.cancel()
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { found = nil; return }
+        let wanted = Search(query)
+        guard !wanted.isEmpty else { found = nil; return }
         let items = library.notes.map { ($0.id, $0.title, $0.textSnapshot) }
         searchTask = Task { [weak self] in
-            let hits = await Task.detached(priority: .userInitiated) { () -> Set<UUID> in
-                var out = Set<UUID>()
-                for (id, title, text) in items {
-                    if Task.isCancelled { break }
-                    let opts: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-                    if title.range(of: q, options: opts) != nil || text.range(of: q, options: opts).location != NSNotFound {
-                        out.insert(id)
-                    }
-                }
-                return out
+            let hits = await Task.detached(priority: .userInitiated) {
+                wanted.find(in: items, cancelled: { Task.isCancelled })
             }.value
             guard !Task.isCancelled, let self else { return }
             self.found = hits
