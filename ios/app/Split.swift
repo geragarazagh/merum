@@ -114,7 +114,7 @@ import UIKit
         guard sections.indices.contains(at.section), sections[at.section].indices.contains(at.item) else { return nil }
         let row = sections[at.section][at.item]
         // Checked against what the cell says, so a layout of iOS's own that counts otherwise deletes nothing.
-        guard cell.accessibilityLabel.map({ $0.contains(row.title) }) ?? true else { return nil }
+        guard cell.accessibilityLabel?.hasPrefix(row.title) == true else { return nil }
         return row.id
     }
 

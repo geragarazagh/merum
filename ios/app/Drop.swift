@@ -33,6 +33,8 @@ import UniformTypeIdentifiers
     private var dropLocation: (view: NoteTextView, offset: Int)?
     /// Pending pastes registered for in-flight drops so Library.leave spares an empty note while Vision runs.
     private var pendingDrops: [PendingPaste] = []
+    /// Of those, the ones whose text is there: the drop UIKit is about to insert.
+    private var landing: [PendingPaste] = []
     private nonisolated(unsafe) var undoObservers: [NSObjectProtocol] = []
 
     deinit {
@@ -115,6 +117,7 @@ import UniformTypeIdentifiers
                         item.setNoResult()
                         return
                     }
+                    self.landing.append(pending)
                 }
                 item.setResult(string: text)
             }
@@ -142,13 +145,15 @@ import UniformTypeIdentifiers
             // A picture's text comes seconds later: the waiting paste followed what was typed meanwhile, UIKit's range need not.
             var range = NSRange(location: tv.offset(from: tv.beginningOfDocument, to: textRange.start),
                                 length: tv.offset(from: textRange.start, to: textRange.end))
-            if !moving, let note = tv.note, let p = pendingDrops.first(where: { $0.note === note }) { range = p.range }
+            if !moving, let note = tv.note, let p = landing.first(where: { $0.note === note }) { range = p.range }
             let start = range.location
             editors.replace(range, with: string, in: tv, kind: moving ? .named("Drag") : .paste)
             finishMove()
             if let note = tv.note {
-                let consumed = pendingDrops.filter { $0.note === note }
-                pendingDrops.removeAll { $0.note === note }
+                // Only this drop's: another may still be reading its picture.
+                let consumed = landing.filter { $0.note === note }
+                landing.removeAll { $0.note === note }
+                pendingDrops.removeAll { p in consumed.contains { $0 === p } }
                 for p in consumed { editors.library.cancelPaste(p) }
             }
             dropLocation = nil

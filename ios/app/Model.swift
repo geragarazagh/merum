@@ -549,9 +549,10 @@ struct Row: Identifiable, Hashable {
             }
             if let d = draft, d.storage.length == 0, let first = library.notes.first {
                 // A note arrived (another device, an undo) while the draft was untouched: it is shown instead.
+                let n = library.lastOpen.flatMap(library.note(id:)) ?? first   // all of them at once: Library.loadIfLocked
                 draft = nil
-                open = first
-                library.lastOpen = first.id
+                open = n
+                library.lastOpen = n.id
             }
             if let c = current, c !== before { tookPlace(c) }
             titleVersion += 1

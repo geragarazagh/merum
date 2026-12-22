@@ -62,7 +62,7 @@ import UIKit
     /// only when something waits.
     func sendBeforeSuspend() {
         #if MERUM_ICLOUD
-        guard let sync else { return }
+        guard let sync, sync.waiting else { return }
         let app = UIApplication.shared
         var task = UIBackgroundTaskIdentifier.invalid
         func end() { if task != .invalid { app.endBackgroundTask(task); task = .invalid } }
