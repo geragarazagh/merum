@@ -201,6 +201,9 @@ Keep both objects alive (the library holds them weakly).
   any order, any case and accents; when none does, the same keys are read as the other keyboard (English, Russian,
   Ukrainian) would have typed them. `find(in:)` for the lists, `place(title:text:)` where a found note opens (the Mac),
   `places(title:text:)` every match, for merum-cli.
+  («1,234 Characters», …: the iPhone's bar is `lines.joined(separator: " · ")`). While text is selected both apps
+  count the selection with `Facts.of(selection:)` and the line says «Selected: …»; the note's own counts are kept and
+  come back at once (`countSelection`, EditorController and Model).
 - `Direction` (shared/direction.swift, the one copy): each paragraph's base writing direction by UBA P2/P3 (its first
   strong letter, isolates skipped; none: left to right), set as an explicit paragraph style, so a paragraph that begins
   in Hebrew or Arabic sits at the right edge on both platforms (TextKit 1 left it at the left). Both editors call

@@ -163,19 +163,41 @@ private struct Parked {
     static let counterHeight: CGFloat = 22
     private var counting: Task<Void, Never>?
     private var countGeneration = 0
+    private var countingSelection: Task<Void, Never>?
+    /// The whole note's last counts, and while text is selected the selection's: the line shows the latter over the former.
+    private var whole: Facts? { didSet { showCounts() } }
+    private var part: Facts? { didSet { if part != oldValue { showCounts() } } }
+    private func showCounts() { counter.stringValue = (part ?? whole)?.line ?? "" }
     var onEdited: ((Note) -> Void)?
 
     func recount(after delay: Double) {
         counting?.cancel()
         countGeneration += 1
         let gen = countGeneration
-        guard let n = current?.note else { counter.stringValue = ""; return }
+        countSelection()
+        guard let n = current?.note else { whole = nil; return }
         counting = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
             guard !Task.isCancelled, let self, gen == self.countGeneration else { return }
             guard let f = await Facts.of(n.textSnapshot), !Task.isCancelled, gen == self.countGeneration,
                   self.current?.note === n else { return }
-            self.counter.stringValue = f.line
+            self.whole = f
+        }
+    }
+
+    /// While text is selected the line counts the selection («Selected: 24 characters · …»); with none it is the note's
+    /// again at once, its counts are kept. A tenth of a second after the selection last moved, so dragging one over a
+    /// book copies and counts nothing on the way.
+    func countSelection() {
+        countingSelection?.cancel()
+        func selection() -> [NSRange] { (textView?.selectedRanges ?? []).map(\.rangeValue).filter { $0.length > 0 } }
+        guard !selection().isEmpty else { part = nil; return }
+        countingSelection = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard !Task.isCancelled, let self, let text = self.textView?.textStorage?.mutableString else { return }
+            let pieces = selection().filter { NSMaxRange($0) <= text.length }.map { text.substring(with: $0) as NSString }
+            guard let f = await Facts.of(selection: pieces), !Task.isCancelled else { return }
+            self.part = f
         }
     }
 
@@ -368,7 +390,7 @@ private struct Parked {
         }
         if focus || wasFocused { view.window?.makeFirstResponder(v.text) }
         if let note { warmSpelling(note) }
-        if current !== previousShown { previousShown = current; counter.stringValue = ""; recount(after: 0) }
+        if current !== previousShown { previousShown = current; whole = nil; part = nil; recount(after: 0) }
         evict()
     }
 
@@ -453,6 +475,7 @@ private struct Parked {
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
+        if notification.object as AnyObject? === textView { countSelection() }
         guard editing == 0, let t = notification.object as? NSTextView, !t.hasMarkedText() else { return }
         library.history.breakTyping()
     }

@@ -657,6 +657,12 @@ final class EditorDock: UIView {
         tv.setNeedsLayout()
     }
 
+    /// What is selected in a note, nil when nothing is (Model.countSelection).
+    func selection(in note: Note) -> NSRange? {
+        guard let r = views[note.id]?.selectedRange, r.length > 0, NSMaxRange(r) <= note.storage.length else { return nil }
+        return r
+    }
+
     func endEditing() { container.shown?.resignFirstResponder() }
 
     /// The Undo button and its Redo: through the shown view's manager, so the keyboard hears of the change.
@@ -851,6 +857,7 @@ final class EditorDock: UIView {
     }
 
     func textViewDidChangeSelection(_ tv: UITextView) {
+        model?.countSelection()
         guard !editing, tv.markedTextRange == nil else { return }
         (tv as? NoteTextView)?.endPending = false
         (tv as? NoteTextView)?.caretPending = false
@@ -1501,7 +1508,7 @@ final class KeyboardBar: UIInputView {
     static func compact(_ f: Facts) -> String { line(f) { $0.formatted(.number.notation(.compactName)) } }
     private static func line(_ f: Facts, _ number: (Int) -> String) -> String {
         func n(_ v: Int, _ one: String, _ many: String) -> String { "\(number(v)) \(v == 1 ? one : many)" }
-        return [n(f.characters, "char", "chars"), n(f.words, "word", "words"), "≈\u{00A0}" + n(f.tokens, "token", "tokens")]
+        return f.prefix + [n(f.characters, "char", "chars"), n(f.words, "word", "words"), "≈\u{00A0}" + n(f.tokens, "token", "tokens")]
             .joined(separator: " · ")
     }
     /// The longest form that fits the width at the font's own size; the shorter one when none does (the label then

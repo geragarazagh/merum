@@ -58,7 +58,10 @@ struct Row: Identifiable, Hashable {
     private(set) var canUndo = false
     private(set) var canRedo = false
     /// The open note's characters, words and tokens (counted off the main thread; nil while counting).
-    private(set) var facts: Facts? { didSet { editors?.showFacts(facts) } }
+    private(set) var facts: Facts? { didSet { editors?.showFacts(selected ?? facts) } }
+    /// The same of what is selected in it, shown in their place while something is.
+    @ObservationIgnored private var selected: Facts? { didSet { if selected != oldValue { editors?.showFacts(selected ?? facts) } } }
+    @ObservationIgnored private var selectedTask: Task<Void, Never>?
     @ObservationIgnored private var factsTask: Task<Void, Never>?
     /// The list's search: names and texts that hold its words (the core's rule, shared/search.swift).
     var query = "" { didSet { if query != oldValue { search() } } }
@@ -166,6 +169,7 @@ struct Row: Identifiable, Hashable {
     /// Counts the open note again after a pause in typing.
     func count(after delay: Double) {
         factsTask?.cancel()
+        countSelection()
         guard let n = current else { facts = nil; return }
         // Waits for a pause in typing before it copies the text (~1 ms per 10 M characters) and counts it off the
         // main thread, so a keystroke costs only this restart.
@@ -174,6 +178,21 @@ struct Row: Identifiable, Hashable {
             guard !Task.isCancelled else { return }
             guard let f = await Facts.of(n.textSnapshot), !Task.isCancelled, let self, self.current === n else { return }
             self.facts = f
+        }
+    }
+
+    /// While text is selected the counter counts the selection («Selected: 24 chars · …»); with none it is the note's
+    /// again at once. A tenth of a second after the selection last moved, so a handle dragged over a book copies and
+    /// counts nothing on the way.
+    func countSelection() {
+        selectedTask?.cancel()
+        guard let n = current, editors.selection(in: n) != nil else { selected = nil; return }
+        selectedTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self, self.current === n, let r = self.editors.selection(in: n) else { return }
+            let piece = n.storage.mutableString.substring(with: r) as NSString
+            guard let f = await Facts.of(selection: [piece]), !Task.isCancelled else { return }
+            self.selected = f
         }
     }
 
