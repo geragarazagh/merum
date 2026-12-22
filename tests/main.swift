@@ -1908,6 +1908,54 @@ let allBreaks = "LF\nCRLF\r\nCR\rLS\u{2028}PS\u{2029}NEL\u{85}VT\u{0B}FF\u{0C}en
             let s = String((0..<Int.random(in: 1...60, using: &g)).map { _ in pool.randomElement(using: &g)! })
             if let r = row("x", s) { check(r.contains("x") && !r.contains("\n") && !r.contains("\u{FFFD}"), s.debugDescription) }
         }
+// MARK: the search
+
+@MainActor func testSearch() {
+    group("Search: every word in any order, name and text together, the other keyboard when nothing is found") {
+        let notes: [(Int, String, NSString)] = [
+            (1, "Trip", "Flight to Lisbon on Friday, hotel Aurora"), (2, "Bills", "rent, water; the Lisbon flat"),
+            (3, "Привет", "Встреча в пятницу: звонок врачу"), (4, "Ідеї", "їжак і пісня"), (5, "Merum", ""),
+        ]
+        func ids(_ q: String) -> [Int] { Search(q).find(in: notes).sorted() }
+        func at(_ q: String, _ id: Int) -> String? {
+            let n = notes[id - 1]
+            return Search(q).place(title: n.1, text: n.2).map { n.2.substring(with: $0) }
+        }
+        eq(ids("lisbon"), [1, 2]); eq(ids("  FRIDAY   lisbon "), [1], "any order, spaces and case")
+        eq(ids("lisbon rome"), [], "every word, not any"); eq(ids("trip hotel"), [1], "one word in the name, one in the text")
+        eq(ids(""), []); eq(ids(" \n"), []); check(Search(" ").isEmpty)
+        eq(at("to Lisbon", 1), "to Lisbon", "the words as typed first"); eq(at("hotel lisbon", 1), "Lisbon", "else the longest word")
+        eq(at("trip", 1), nil, "only in the name: the note opens as always"); eq(at("trip hotel", 1), "hotel")
+        eq(ids("ghbdtn"), [3], "привет typed in English"); eq(ids("dhfxe pdjyjr"), [3], "врачу звонок")
+        eq(ids(",jkm"), [], "боль"); eq(ids("ьукгь"), [5], "merum typed in Russian"); eq(ids("дшыищт"), [1, 2], "lisbon")
+        eq(ids("]frsd"), [], "no such word on any keyboard"); eq(ids("]ber"), [], "їжук is not there"); eq(ids("];fr"), [4], "їжак typed in English")
+        eq(at("];fr", 4), "їжак")
+        eq(Search.otherKeyboard("flight рейс"), [], "letters of both: as typed only"); eq(Search.otherKeyboard("42"), [])
+        eq(Search.otherKeyboard("s"), ["ы", "і"], "Russian, then Ukrainian")
+        let t = "ab a b ab" as NSString
+        eq(Array(Search("b a").places(title: "", text: t)).map(\.location), [1, 5], "the words as typed, where they stand so")
+        eq(Array(Search("b zz").places(title: "zz", text: t)).map(\.location), [1, 5, 8])
+        // One word: found exactly where the old search found it.
+        var g = SystemRandomNumberGenerator()
+        let pool = Array("abé ЙйЁе\n1👍🏽e\u{301}")
+        func word(_ n: Int) -> String { String((0..<n).map { _ in pool.randomElement(using: &g)! }) }
+        let opts: NSString.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        for _ in 0..<3000 {
+            let text = word(Int.random(in: 0...30, using: &g)) as NSString, q = word(Int.random(in: 1...3, using: &g))
+            guard !q.contains(where: \.isWhitespace) else { continue }
+            let old = text.range(of: q, options: opts), s = Search(q)
+            if old.location != NSNotFound {
+                check(s.place(title: "", text: text) == old, "\(q.debugDescription) in \((text as String).debugDescription)")
+                var all: [NSRange] = [], from = 0
+                while case let r = text.range(of: q, options: opts, range: NSRange(location: from, length: text.length - from)),
+                      r.location != NSNotFound { all.append(r); from = NSMaxRange(r) }
+                eq(Array(s.places(title: "", text: text)), all)
+            }
+        }
+        let big = (String(repeating: "Война и мир, том первый. ", count: 400_000) + "конец") as NSString
+        let start = Date()
+        eq(Search("конец мир война").find(in: [(1, "Book", big)]), [1])
+        print("    three words in 10 M characters in \(ms(start))")
     }
 }
 
@@ -2190,6 +2238,7 @@ func oldFacts(_ s: String) -> (Int, Int, Int) {
         await testBigPictures()
         await testLineBreaks()
         testFound()
+        testSearch()
         await testFacts()
     }
     print(failures == 0 ? "All \(checks) checks passed." : "\(failures) of \(checks) checks failed.")

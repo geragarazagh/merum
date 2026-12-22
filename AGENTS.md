@@ -197,6 +197,10 @@ Keep both objects alive (the library holds them weakly).
   accents); `Found.line(at:in:)` a row's worth of the text around a found place. Both lists show it in place of the
   note's beginning while a search is typed (a note found by its name alone keeps its beginning), and a note opened from
   the search opens at that place: selected on the Mac, the caret right after it on the iPhone and iPad (`Editors.open`).
+- `Search` (shared/search.swift, the one copy): a note is found when its name and text together hold every word typed, in
+  any order, any case and accents; when none does, the same keys are read as the other keyboard (English, Russian,
+  Ukrainian) would have typed them. `find(in:)` for the lists, `place(title:text:)` where a found note opens (the Mac),
+  `places(title:text:)` every match, for merum-cli.
 - `Direction` (shared/direction.swift, the one copy): each paragraph's base writing direction by UBA P2/P3 (its first
   strong letter, isolates skipped; none: left to right), set as an explicit paragraph style, so a paragraph that begins
   in Hebrew or Arabic sits at the right edge on both platforms (TextKit 1 left it at the left). Both editors call

@@ -82,7 +82,7 @@ extension NSPasteboard.PasteboardType {
     private var generation = 0
     private static let searchQueue = DispatchQueue(label: "merum.search", qos: .userInitiated)
 
-    /// Names and texts, case- and diacritic-insensitive, as Apple Notes' search; a ten-million-character note takes
+    /// Names and texts by the core's one rule (shared/search.swift: every word, any order, case and accents); a ten-million-character note takes
     /// about a third of a second, so the texts are searched off the main thread on copies and the list follows.
     func search(_ q: String) {
         query = q.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -98,6 +98,14 @@ extension NSPasteboard.PasteboardType {
                 if let r = Found.first(needle, in: text) { found[id] = Found.line(at: r, in: text) }
                 else if Found.first(needle, in: title as NSString) != nil { found[id] = "" }
             }
+            }
+
+        let wanted = Search(query)
+        guard !wanted.isEmpty else { matches = nil; reload(); return }
+        // Immutable copies (NSString snapshots), read only on the search queue.
+        nonisolated(unsafe) let items = library.notes.map { ($0.id, $0.title, $0.textSnapshot) }
+        Self.searchQueue.async { [weak self] in
+            let found = wanted.find(in: items)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, gen == self.generation else { return }
@@ -111,6 +119,8 @@ extension NSPasteboard.PasteboardType {
     /// After a note was opened from a search: its first match selected and shown, as Notes shows what was searched.
     func revealMatch(in t: NSTextView) {
         guard !query.isEmpty, let r = Found.first(query, in: t.string as NSString) else { return }
+        guard !query.isEmpty, let title = library.notes.first(where: { $0.id == openID })?.title,
+              let r = Search(query).place(title: title, text: t.string as NSString) else { return }
         t.setSelectedRange(r)
         t.scrollRangeToVisible(r)
         t.showFindIndicator(for: r)
