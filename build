@@ -111,6 +111,10 @@ else
   iconutil -c icns $tmp/AppIcon.iconset -o "$app/Contents/Resources/AppIcon.icns"
 fi
 
+# NSServices: «New Merum Note Containing Selection» in every app's Services menu (App.newNoteContainingSelection, named as
+# TextEdit names its own); the port is the app's name, so a test copy answers its own item.
+# Without the empty NSRequiredContext macOS lists the item but leaves it out of the menu until the person turns it on.
+port=${${app:t}%.app}
 # LSUIElement: the app starts with no Dock icon and no menu bar; it becomes a regular app only while its window shows.
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -133,6 +137,13 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>$min</string>
 <key>NSQuitAlwaysKeepsWindows</key><false/>
 <key>ITSAppUsesNonExemptEncryption</key><false/>
+<key>NSServices</key><array><dict>
+<key>NSMenuItem</key><dict><key>default</key><string>New $port Note Containing Selection</string></dict>
+<key>NSMessage</key><string>newNoteContainingSelection</string>
+<key>NSRequiredContext</key><dict/>
+<key>NSPortName</key><string>$port</string>
+<key>NSSendTypes</key><array><string>NSStringPboardType</string><string>public.utf8-plain-text</string></array>
+</dict></array>
 $([ -n "$store" ] || cat <<SU
 <key>SUFeedURL</key><string>https://github.com/geragarazagh/${(L)name}/releases/latest/download/appcast.xml</string>
 <key>SUPublicEDKey</key><string>URlTczL/bZGecdDnRO3qHJgOYtOCe5FOPhKetm3FNqY=</string>
