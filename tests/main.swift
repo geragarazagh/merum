@@ -748,10 +748,22 @@ func testMerge() {
         eq(m("a\nb\nc\n", "a\nc\n", "a\nbb\nc\n"), "a\nbb\nc\n", "deleted here, changed there: the change stays")
         eq(m("hello", "hello world", "hello there"), "hello world there", "both appended")
         eq(m("x\n", "x\nL\n", "x\nR\n"), "x\nL\nR\n", "both added a line at the end")
-        eq(m(nil, "abc local", "abc remote"), "abc localremote", "no base: both middles kept")
+        eq(m(nil, "abc local", "abc remote"), "abc local\nabc remote", "no base: both lines kept whole")
         eq(m(nil, "same", "same"), "same")
-        eq(m("", "L", "R"), "LR")
-        eq(m("a😀b", "a😀Lb", "a😀bR"), "a😀LbR", "emoji untouched")
+        eq(m("", "L", "R"), "L\nR", "two words typed into an empty note stay two")
+        eq(m("a😀b", "aL😀b", "a😀bR"), "aL😀bR", "emoji untouched")
+        // One word or number changed on both sides: both versions whole, never mixed (review 2026-12-22, 14).
+        eq(m("Dentist Monday\n", "Dentist Thursday\n", "Dentist Friday\n"), "Dentist Thursday\nDentist Friday\n")
+        eq(m("Total 1500 due", "Total 1750 due", "Total 2100 due"), "Total 1750 due\nTotal 2100 due")
+        eq(m("Call 10:30 Ann", "Call 11:30 Ann", "Call 10:45 Ann"), "Call 11:30 Ann\nCall 10:45 Ann")
+        eq(m("Total ", "Total 15", "Total 20"), "Total 15\nTotal 20")
+        eq(m("a\nPay 15.50 now\nb", "a\nPay 16.50 now\nb", "a\nPay 15.75 now\nb"), "a\nPay 16.50 now\nPay 15.75 now\nb")
+        eq(m("milk and eggs\n", "milk, bread and eggs\n", "milk and ten eggs\n"), "milk, bread and ten eggs\n")
+        eq(m("今日は雨", "今日は晴", "明日は雨"), "明日は晴")
+        let long = String(repeating: "word ", count: 30_000)
+        check(m(long + "x " + long, long + "y " + long, long + "z " + long) == long + "y\nz " + long, "a very long line is not doubled")
+        eq(m(nil, "shop\nmilk\nlocal line\n", "shop\nmilk\nother device\n"), "shop\nmilk\nlocal line\nother device\n")
+        eq(m(nil, "a\nb", "a\nb\nc"), "a\nb\nc", "no base, one holds the other")
         eq(m("p1\n\np2\n\np3\n", "p1 edited\n\np2\n\np3\n", "p1\n\np2\n\np3 edited\n"), "p1 edited\n\np2\n\np3 edited\n")
         eq(m("abc", "", ""), "")
         eq(m("abc", "", "abcd"), "d", "local deleted what remote left alone: deleted")
@@ -2240,22 +2252,29 @@ func oldFacts(_ s: String) -> (Int, Int, Int) {
     } else if CommandLine.arguments.dropFirst().first == "storm" {
         testUndoStorm(seeds: 0..<400, steps: 4000)
     } else {
-        testOrdinal()
-        testDirection()
-        testMerge()
-        testLibrary()
-        testPinned()
-        testSettings()
-        testHistory()
-        testUndoStorm(seeds: 0..<24, steps: 2500)
-        testStore()
-        await testSync()
-        await testPaste()
-        await testBigPictures()
-        await testLineBreaks()
-        testFound()
-        testSearch()
-        await testFacts()
+        // Four parts that share nothing: `./test` runs them side by side, each its own process.
+        let part = CommandLine.arguments.dropFirst().first
+        if part == nil || part == "core" {
+            testOrdinal()
+            testDirection()
+            testMerge()
+            testLibrary()
+            testPinned()
+            testSettings()
+            testHistory()
+            testStore()
+            testFound()
+            testSearch()
+        }
+        if part == nil || part == "storm24" { testUndoStorm(seeds: 0..<24, steps: 2500) }
+        if part == nil || part == "sync" { await testSync() }
+        if part == nil || part == "paste" {
+            await testPaste()
+            await testBigPictures()
+            await testLineBreaks()
+            await testFacts()
+        }
+        if checks == 0 { failures = 1; print("no such part") }
     }
     print(failures == 0 ? "All \(checks) checks passed." : "\(failures) of \(checks) checks failed.")
     exit(failures == 0 ? 0 : 1)

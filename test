@@ -1,10 +1,16 @@
 #!/bin/zsh
 # Tests of the shared core (tests/main.swift says what each covers), on the Mac without Xcode's UI, iCloud or a window.
-#   ./test          every test
+#   ./test          every test (four parts side by side)
+#   ./test sync     one part: core, storm24, sync, paste
 #   ./test bench    load, save, typing, undo, diff and merge timings and memory on bench/ (~/.local/share/merum/bench)
 # The binary is built with -O, as the app is, so the timings mean something.
 set -e
 cd "${0:A:h}"
-t=${TMPDIR:-/tmp}/merum-tests
+t=${OUT:-${TMPDIR:-/tmp}/merum-tests}
 swiftc -O -target arm64-apple-macos13 -licucore -o "$t" tests/main.swift shared/*.swift
-"$t" "$@"
+[ $# -gt 0 ] && { "$t" "$@"; exit; }
+# The parts at once: each process has its own pasteboards, folders and in-memory server.
+parts=(core storm24 sync paste) pids=() bad=0
+for p in $parts; do "$t" $p > "$t.$p.log" 2>&1 & pids+=($!); done
+for i in {1..$#parts}; do wait $pids[i] || bad=1; cat "$t.$parts[i].log"; done
+exit $bad

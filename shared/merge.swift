@@ -3,7 +3,7 @@
 //
 // Everything works on UTF-16 code units, the units of NSString and NSTextStorage, so ranges go straight into the
 // storage. Speed: common prefix and suffix are found by a plain scan (a few ms for 10 M characters); the line and
-// character diffs run only inside the window where both sides changed, which is small for anything a person types.
+// word diffs run only inside the window where both sides changed, which is small for anything a person types.
 import Foundation
 
 enum Diff {
@@ -57,26 +57,28 @@ enum Diff {
 enum Merge {
     /// Joins this device's text and another device's, both changed from `base`. Changes in different places both
     /// apply; where both changed the same place differently, both versions stay, this device's first, each on its own
-    /// line. Without a base (lost), the common start and end of the two count as the base, so both middles stay.
+    /// line. A place is never smaller than a word or a number: «Monday» made «Thursday» here and «Friday» there, or 1500
+    /// made 1750 and 2100, are two versions of the line, not letters and digits of both mixed into one. Without a base
+    /// (lost), the lines the two share at the start and the end stay once, and both middles stay.
     static func threeWay(base: NSString?, local: NSString, remote: NSString) -> NSString {
         if local.isEqual(to: remote as String) { return local }
         guard let base else {
             return Diff.withUnits(local) { l in
                 Diff.withUnits(remote) { r in
-                    let (p, s) = Diff.prefixSuffix(l, r)
-                    let b = Array(l[0..<p]) + Array(l[(l.count - s)...])
-                    return merge(b, Array(l), Array(r))
+                    var (p, s) = Diff.prefixSuffix(l, r)
+                    // One holds all of the other: nothing to choose between.
+                    if p + s == l.count { return remote }
+                    if p + s == r.count { return local }
+                    while p > 0 && l[p - 1] != 0x0A { p -= 1 }
+                    while s > 0 && !(l[l.count - s - 1] == 0x0A && r[r.count - s - 1] == 0x0A) { s -= 1 }
+                    let out = Array(l[0..<p]) + joined(Array(l[p..<(l.count - s)]), Array(r[p..<(r.count - s)])) + Array(l[(l.count - s)...])
+                    return String(decoding: out, as: UTF16.self) as NSString
                 }
             }
         }
         if base.isEqual(to: local as String) { return remote }
         if base.isEqual(to: remote as String) { return local }
-        return Diff.withUnits(base) { b in Diff.withUnits(local) { l in Diff.withUnits(remote) { r in merge(b, l, r) } } }
-    }
-
-    private static func merge<C: RandomAccessCollection>(_ b: C, _ l: C, _ r: C) -> NSString where C.Element == UInt16, C.Index == Int {
-        let bArr = UnsafeBufferPointerBox(b), lArr = UnsafeBufferPointerBox(l), rArr = UnsafeBufferPointerBox(r)
-        return bArr.with { B in lArr.with { L in rArr.with { R in mergeUnits(B, L, R) } } }
+        return Diff.withUnits(base) { b in Diff.withUnits(local) { l in Diff.withUnits(remote) { r in mergeUnits(b, l, r) } } }
     }
 
     /// A change: base units [s, e) became `text`.
@@ -89,12 +91,21 @@ enum Merge {
         let hl = Hunk(s: pl, e: B.count - sl, text: Array(L[pl..<(L.count - sl)]))
         let hr = Hunk(s: pr, e: B.count - sr, text: Array(R[pr..<(R.count - sr)]))
         var out: [UInt16]
-        if !overlap(hl, hr) {
+        if !overlap(hl, hr) && !sameWord(hl, hr, in: B) {
             out = apply([hl, hr].sorted { ($0.s, $0.e) < ($1.s, $1.e) }, to: B)
         } else {
-            // Both changed around the same place: diff lines inside the joint window, then characters inside a joint
-            // hunk that still collides.
-            let ws = min(hl.s, hr.s), we = max(hl.e, hr.e)
+            // Both changed around the same place: diff lines inside the joint window, then words inside a joint hunk
+            // that still collides. The window is widened to whole lines, so that two versions kept are two whole lines;
+            // in a line too long to compare by words (mergeWords' limit), to whole words.
+            var ws = min(hl.s, hr.s), we = max(hl.e, hr.e)
+            let (s0, e0) = (ws, we)
+            while ws > 0 && B[ws - 1] != 0x0A && s0 - ws <= wordLimit / 4 { ws -= 1 }
+            if we == 0 || B[we - 1] != 0x0A || we == s0 { while we < B.count && B[we] != 0x0A && we - e0 <= wordLimit / 4 { we += 1 } ; if we < B.count && B[we] == 0x0A { we += 1 } }
+            if s0 - ws > wordLimit / 4 || we - e0 > wordLimit / 4 {
+                (ws, we) = (s0, e0)
+                while joins(B, ws) { ws -= 1 }
+                while joins(B, we) { we += 1 }
+            }
             let bw = Array(B[ws..<we])
             let lw = Array(L[ws..<(L.count - (B.count - we))])
             let rw = Array(R[ws..<(R.count - (B.count - we))])
@@ -130,7 +141,15 @@ enum Merge {
         return out
     }
 
-    /// Diff3 on lines; colliding line hunks are tried again on characters, and keep both versions if they still
+    /// Whether two changes that do not touch lie in one word or number of the base (10:30 made 11:30 here, 10:45 there).
+    static func sameWord(_ a: Hunk, _ b: Hunk, in u: UnsafeBufferPointer<UInt16>) -> Bool {
+        let (from, to) = a.s <= b.s ? (a.e, b.s) : (b.e, a.s)
+        guard from <= to, to - from < 1000 else { return false }
+        for k in from...to where !joins(u, k) { return false }
+        return true
+    }
+
+    /// Diff3 on lines; colliding line hunks are tried again on words, and keep both versions if they still
     /// collide.
     static func mergeWindow(_ b: [UInt16], _ l: [UInt16], _ r: [UInt16]) -> [UInt16] {
         let bt = lines(b), lt = lines(l), rt = lines(r)
@@ -182,7 +201,7 @@ enum Merge {
             if gl.isEmpty { out.append(contentsOf: rv) }
             else if gr.isEmpty { out.append(contentsOf: lv) }
             else if lv == rv { out.append(contentsOf: lv) }
-            else { out.append(contentsOf: mergeChars(baseText, lv, rv)) }
+            else { out.append(contentsOf: mergeWords(baseText, lv, rv)) }
         }
         out.append(contentsOf: b[bEnd(at)...])
         return out
@@ -195,19 +214,31 @@ enum Merge {
         overlap(Hunk(s: g.s, e: g.e, text: []), Hunk(s: h.s, e: h.e, text: []))
     }
 
-    /// Inside one colliding place: diff3 on characters (surrogate pairs kept whole); if that still collides, both
-    /// line versions stay, this device's first.
-    static func mergeChars(_ b: [UInt16], _ l: [UInt16], _ r: [UInt16]) -> [UInt16] {
-        let limit = 20_000
-        guard b.count + l.count + r.count <= limit * 3 else { return bothVersions(b, l, r) }
-        let (bt, bi) = scalars(b), (lt, li) = scalars(l), (rt, ri) = scalars(r)
+    /// The most units a side may have on average for its words to be compared.
+    static let wordLimit = 20_000
+
+    /// Inside one colliding place: diff3 on words; if that still collides, both line versions stay, this device's first.
+    static func mergeWords(_ b: [UInt16], _ l: [UInt16], _ r: [UInt16]) -> [UInt16] {
+        guard b.count + l.count + r.count <= wordLimit * 3 else { return bothVersions(b, l, r) }
+        var ids: [ArraySlice<UInt16>: Int] = [:]
+        func tokens(_ u: [UInt16]) -> ([Range<Int>], [Int]) {
+            let t = words(u)
+            return (t, t.map { k in if let i = ids[u[k]] { return i }; ids[u[k]] = ids.count; return ids.count - 1 })
+        }
+        let (bt, bi) = tokens(b), (lt, li) = tokens(l), (rt, ri) = tokens(r)
         guard let dl = tokenHunks(bi, li), let dr = tokenHunks(bi, ri) else { return bothVersions(b, l, r) }
         var hunks: [Hunk] = []
         func unit(_ t: [Range<Int>], _ k: Int, _ count: Int) -> Int { k < t.count ? t[k].lowerBound : count }
         for h in dl { hunks.append(Hunk(s: unit(bt, h.s, b.count), e: unit(bt, h.e, b.count), text: Array(l[unit(lt, h.xs, l.count)..<unit(lt, h.xe, l.count)]))) }
         var right: [Hunk] = []
         for h in dr { right.append(Hunk(s: unit(bt, h.s, b.count), e: unit(bt, h.e, b.count), text: Array(r[unit(rt, h.xs, r.count)..<unit(rt, h.xe, r.count)]))) }
-        for a in hunks { for c in right where strictOverlap(a, c) && !(a.s == c.s && a.e == c.e && a.text == c.text) { return bothVersions(b, l, r) } }
+        for a in hunks {
+            for c in right where !(a.s == c.s && a.e == c.e && a.text == c.text) {
+                if strictOverlap(a, c) { return bothVersions(b, l, r) }
+                // A word put here and another there at one place («Total » made «Total 15» and «Total 20»): not «1520».
+                if a.s == a.e, c.s == c.e, a.s == c.s, glued(a.text, c.text) { return bothVersions(b, l, r) }
+            }
+        }
         // Identical changes on both sides count once; at one place this device's insertion comes first (a stable sort
         // keeps the local hunks ahead).
         let all = (hunks + right.filter { c in !hunks.contains { $0.s == c.s && $0.e == c.e && $0.text == c.text } })
@@ -221,8 +252,13 @@ enum Merge {
         if l == b || l.isEmpty { return r }
         if r == b || r.isEmpty { return l }
         if l == r { return l }
-        // Two insertions at one place: one after the other, as typed.
-        if b.isEmpty { return l + r }
+        // Two insertions at one place: one after the other, as typed, but never two words run into one.
+        if b.isEmpty && !glued(l, r) { return l + r }
+        return joined(l, r)
+    }
+
+    private static func joined(_ l: [UInt16], _ r: [UInt16]) -> [UInt16] {
+        if l.isEmpty || r.isEmpty { return l + r }
         var out = l
         if out.last != 0x0A && r.first != 0x0A { out.append(0x0A) }
         return out + r
@@ -237,19 +273,51 @@ enum Merge {
         return out
     }
 
-    /// Unicode scalars as tokens, with their unit ranges.
-    static func scalars(_ u: [UInt16]) -> ([Range<Int>], [Int]) {
-        var ranges: [Range<Int>] = [], ids: [Int] = []
-        var i = 0
-        while i < u.count {
-            if Diff.isHigh(u[i]) && i + 1 < u.count && Diff.isLow(u[i + 1]) {
-                ranges.append(i..<(i + 2)); ids.append(0x10000 + (Int(u[i]) - 0xD800) << 10 + (Int(u[i + 1]) - 0xDC00)); i += 2
-            } else {
-                ranges.append(i..<(i + 1)); ids.append(Int(u[i])); i += 1
+    /// Words as tokens: a run of letters and digits (a number keeps the point, comma, colon, dash or slash between its
+    /// digits, a word its apostrophe), every other character by itself. Ideographs and kana stand one by one, since
+    /// their words are written without spaces.
+    static func words(_ u: [UInt16]) -> [Range<Int>] {
+        u.withUnsafeBufferPointer { p in
+            var out: [Range<Int>] = []
+            var s = 0
+            for k in 0..<p.count where k > s && !joins(p, k) { out.append(s..<k); s = k }
+            if s < p.count { out.append(s..<p.count) }
+            return out
+        }
+    }
+
+    /// Whether units k-1 and k belong to one word (or one surrogate pair).
+    static func joins(_ u: UnsafeBufferPointer<UInt16>, _ k: Int) -> Bool {
+        guard k > 0, k < u.count else { return false }
+        let a = u[k - 1], c = u[k]
+        if Diff.isHigh(a) && Diff.isLow(c) { return true }
+        if isWord(a) && isWord(c) { return true }
+        func inner(_ x: UInt16, _ before: UInt16, _ after: UInt16) -> Bool {
+            switch x {
+            case 0x2E, 0x2C, 0x3A, 0x2D, 0x2F: return isDigit(before) && isDigit(after)     // . , : - /
+            case 0x27, 0x2019: return isWord(before) && isWord(after)                       // ' ’
+            default: return false
             }
         }
-        return (ranges, ids)
+        if k + 1 < u.count, inner(c, a, u[k + 1]) { return true }
+        if k >= 2, inner(a, u[k - 2], c) { return true }
+        return false
     }
+
+    private static func glued(_ l: [UInt16], _ r: [UInt16]) -> Bool {
+        guard let a = l.last, let c = r.first else { return false }
+        return isWord(a) && isWord(c)
+    }
+
+    private static func isDigit(_ u: UInt16) -> Bool { u >= 0x30 && u <= 0x39 }
+    private static func isWord(_ u: UInt16) -> Bool { wordUnits[Int(u)] }
+    private static let wordUnits: [Bool] = {
+        let set = CharacterSet.alphanumerics
+        return (0..<0x10000).map { v in
+            guard !(0x2E80...0x9FFF).contains(v), !(0xF900...0xFAFF).contains(v), let s = Unicode.Scalar(v) else { return false }
+            return set.contains(s)
+        }
+    }()
 
     /// Myers' O(ND) diff between token lists, as hunks; nil when the lists differ in more than `maxD` tokens (the caller
     /// then keeps both versions rather than spend seconds).
@@ -309,15 +377,5 @@ enum Merge {
             }
         }
         return hunks
-    }
-}
-
-/// A random-access collection of units as one buffer (arrays and buffer slices alike).
-private struct UnsafeBufferPointerBox<C: RandomAccessCollection> where C.Element == UInt16, C.Index == Int {
-    let c: C
-    init(_ c: C) { self.c = c }
-    func with<T>(_ body: (UnsafeBufferPointer<UInt16>) -> T) -> T {
-        if let r = c.withContiguousStorageIfAvailable(body) { return r }
-        return Array(c).withUnsafeBufferPointer(body)
     }
 }
