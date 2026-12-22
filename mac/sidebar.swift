@@ -16,6 +16,7 @@ extension NSPasteboard.PasteboardType {
     let library: Library
     let table = NotesTable()
     private let scroll = NSScrollView()
+    private let nothing = NSTextField(labelWithString: "")
     /// The note shown in the editor; its row is the selection whenever only one row is selected.
     var openID: UUID?
     /// A single row chosen by the person.
@@ -65,6 +66,13 @@ extension NSPasteboard.PasteboardType {
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
         view = scroll
+        // Apple Notes' words, as the iPhone's list says them: a search with no result looked like a list with no notes.
+        nothing.textColor = .secondaryLabelColor
+        nothing.isHidden = true
+        nothing.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(nothing)
+        NSLayoutConstraint.activate([nothing.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+                                     nothing.centerYAnchor.constraint(equalTo: scroll.centerYAnchor)])
     }
 
     /// The rows: every note in the library's sort, or while a search is typed only those whose name or text holds it.
@@ -225,6 +233,8 @@ extension NSPasteboard.PasteboardType {
         let selected = picked
         quiet = true
         rows = buildRows()
+        nothing.isHidden = !rows.isEmpty
+        nothing.stringValue = matches == nil ? "No Notes" : "No Results"
         update(to: rows.map(\.key))
         var sel = IndexSet(selected.compactMap { row(of: $0) })
         if sel.count <= 1, let open = openRow { sel = [open] }
