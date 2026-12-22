@@ -636,7 +636,8 @@ final class FieldEditor: NSTextView {
     /// string); the app lives. Notes never carry those attributes (their paste is the core's).
     static func guardAppKitFields() {
         NotificationCenter.default.addObserver(forName: NSTextStorage.willProcessEditingNotification, object: nil, queue: nil) { n in
-            guard let s = n.object as? NSTextStorage, s.editedMask.contains(.editedAttributes) || s.editedMask.contains(.editedCharacters),
+            // Every text storage of the process, the system's own too: one edited on another thread is none of ours.
+            guard Thread.isMainThread, let s = n.object as? NSTextStorage, s.editedMask.contains(.editedAttributes) || s.editedMask.contains(.editedCharacters),
                   s.editedRange.length > 0, NSMaxRange(s.editedRange) <= s.length else { return }
             MainActor.assumeIsolated {
                 guard !s.layoutManagers.contains(where: { $0.firstTextView is NoteTextView }) else { return }

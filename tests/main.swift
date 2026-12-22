@@ -851,7 +851,7 @@ final class FakeServer: @unchecked Sendable {
 }
 
 final class FakeDevice: CloudDatabase, @unchecked Sendable {
-    let server: FakeServer
+    var server: FakeServer
     var accountState: CloudAccount = .available(userID: "user-1")
     /// Modifies answered before the network goes.
     var stopAfter = Int.max
@@ -1420,9 +1420,10 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         let cn = c.lib.newNote(); edit(c.lib, cn, NSRange(location: 0, length: 0), "c")
         await c.run()
         c.db.accountState = .available(userID: "user-2")
-        let c2db = FakeDevice(server); _ = c2db
+        let second = FakeServer()
+        c.db.server = second
         await c.run()
-        eq(other.records[cn.id]?.text, "c")
+        eq(second.records[cn.id]?.text, "c", "up to the second account's own iCloud"); eq(other.records[cn.id]?.text, "c")
     }
 
     await agroup("Sync: big text as a file, a record whose file did not come, many notes in pages") {

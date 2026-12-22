@@ -29,6 +29,9 @@ private let portName = (bundleID + ".cli") as CFString
 
 /// Launched as its own app or launchd job (Finder, the Dock, Open at Login), not by a terminal or script.
 private func answersForItself() -> Bool {
+    #if APPSTORE
+    return false   // no command line in that edition, and no private name in its binary
+    #else
     typealias Lookup = @convention(c) (pid_t) -> pid_t
     let me = getpid()
     if let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") {
@@ -36,6 +39,7 @@ private func answersForItself() -> Bool {
         if r > 0 { return r == me }
     }
     return getppid() == 1
+    #endif
 }
 
 private func fail(_ s: String) -> Never {
