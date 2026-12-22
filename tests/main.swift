@@ -2166,6 +2166,16 @@ let allBreaks = "LF\nCRLF\r\nCR\rLS\u{2028}PS\u{2029}NEL\u{85}VT\u{0B}FF\u{0C}en
         same("RTF + plain"); eq(Paste.content(of: pb), .text(rich.string))
         // RTF alone: the text the system's RTF reader makes of it (the pasteboard and the text view read it the same).
         pb.clearContents(); pb.setData(rtf, forType: .rtf); same("RTF only")
+        // A scan of three pages: every page's text, in order.
+        let scan = NSMutableData()
+        var sheet = CGRect(x: 0, y: 0, width: 400, height: 200)
+        let sc = CGContext(consumer: CGDataConsumer(data: scan)!, mediaBox: &sheet, nil)!
+        for w in ["Alpha", "Bravo", "Charlie"] { sc.beginPDFPage(nil); sc.draw(card(w, points: 40), in: sheet); sc.endPDFPage() }
+        sc.closePDF()
+        if case .scan(let s)? = Paste.pdf(scan as Data) {
+            let t = await s.text()
+            check(t.contains("Alpha") && t.contains("Charlie") && t.range(of: "Alpha")!.lowerBound < (t.range(of: "Bravo")?.lowerBound ?? t.startIndex), "every page: \(t)")
+        } else { check(false, "a scan of several pages") }
         // A PDF: PDFKit's text, a break at every line end as PDFKit (Preview, Notes) has it; nothing joined.
         let pv = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 400))
         pv.string = "A long paragraph that wraps over several lines in the PDF because the page is narrow.\nSecond paragraph."

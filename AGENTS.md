@@ -183,7 +183,7 @@ Keep both objects alive (the library holds them weakly).
 - `SettingsSync`: key-value store key `settings` = {t, sort, ascending}; the later edit wins. Text size is per device
   (in notes.json, never synced; a `textSize` an older build left in the record is ignored).
 - `Paste`: `Paste.content(of: NSPasteboard / UIPasteboard) -> Paste.Content?` (`.text(String)` at once, or
-  `.image(CGImage)` to read), `Paste.recognize(CGImage) async -> String` ("" when the picture has no text: beep),
+  `.image(CGImage)` or `.scan(Paste.Scan)`, a PDF of pictures, to read: `Paste.text(of: content)`), `Paste.recognize(CGImage) async -> String` ("" when the picture has no text: beep),
   `Paste.text(from:) async -> String?` (both in one; nil: nothing that reads as text). Recognition is the OCR app's
   pipeline (`Recognition`, shared/recognition.swift). HTML and web archives are turned into text by
   `HTMLText` (shared/html.swift), never by NSAttributedString's HTML import, which runs WebKit and may fetch what the

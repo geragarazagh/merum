@@ -957,14 +957,14 @@ final class EditorDock: UIView {
         switch content {
         case .text(let s):
             replace(tv.selectedRange, with: s, in: tv, kind: .paste)
-        case .image(let image):
+        case .image, .scan:
             // A picture is read by Vision (~0.4 s, a minute the first time); the core keeps the paste's place while
             // the person goes on typing or switches notes, and puts the text in as one «Paste». Adopt a draft first so
             // pasting into an empty library is saved, synced and undoable (as on the Mac, mac/editor.swift).
             guard let note = note(of: tv) else { return }
             let p = library.beginPaste(in: note, replacing: tv.selectedRange)
             Task { @MainActor [weak self] in
-                let text = await Paste.recognize(image)
+                let text = await Paste.text(of: content)
                 guard let self else { return }
                 self.reported = true   // the core reports this edit to the History itself
                 let landed = self.library.finishPaste(p, with: text)

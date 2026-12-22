@@ -407,9 +407,9 @@ import UIKit
         case .text(let s):
             let p = beginPaste(in: note, replacing: range)
             return finishPaste(p, with: s)
-        case .image(let image):
+        case .image, .scan:
             let p = beginPaste(in: note, replacing: range)
-            let text = await Paste.recognize(image)
+            let text = await Paste.text(of: content)
             return finishPaste(p, with: text)
         }
     }

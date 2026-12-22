@@ -260,7 +260,7 @@ import UniformTypeIdentifiers
             }
             for type in types {
                 guard let ut = UTType(type), ut.conforms(to: .pdf) else { continue }
-                if let d = await data(p, type), let c = Paste.pdf(d) { return await resolve(c) }
+                if let d = await data(p, type), let c = Paste.pdf(d) { return await Paste.text(of: c) }
             }
             for type in types {
                 guard let ut = UTType(type), ut.conforms(to: .image) else { continue }
@@ -273,13 +273,6 @@ import UniformTypeIdentifiers
             }
             return nil
         }.value
-    }
-
-    private nonisolated static func resolve(_ c: Paste.Content) async -> String {
-        switch c {
-        case .text(let s): return s
-        case .image(let i): return await Paste.recognize(i)
-        }
     }
 
     private nonisolated static func inPlaceURL(_ p: NSItemProvider, _ type: String) async -> URL? {

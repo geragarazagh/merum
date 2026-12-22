@@ -564,7 +564,7 @@ private struct Parked {
         switch content {
         case .text(let s):
             replace(t.selectedRange(), with: s, in: t, kind: kind)
-        case .image:
+        case .image, .scan:
             // The core's pending paste: its place follows the edits made meanwhile, the note is not dropped as empty
             // while it waits, the text lands as one «Paste» step and the caret stays where the person left it.
             var note = t.owner?.note

@@ -4,7 +4,7 @@
 // - a link that is not a file: its address;
 // - a picture with no file behind it (a screenshot straight to the clipboard, a copied image): the text in it, read
 //   by Vision on the device in every language Vision has (Recognition); a PDF: its text, else the text read off its
-//   first page's picture;
+//   pages' pictures;
 // - anything else: the first of its forms that reads as text (a type that conforms to public.text, or data that is
 //   valid UTF-8), a colour as its hex.
 // The order matters where one copy carries several forms: Finder puts a file's name beside its URL (the path wins);
@@ -27,10 +27,13 @@ enum Paste {
         /// A picture to read: `Paste.recognize` gives its text (Vision takes from a fraction of a second to a few
         /// seconds, and ~30 s the very first time while it prepares its model).
         case image(CGImage)
+        /// A PDF without text of its own: `Scan.text` reads its pages.
+        case scan(Scan)
         static func == (a: Content, b: Content) -> Bool {
             switch (a, b) {
             case let (.text(x), .text(y)): x == y
             case let (.image(x), .image(y)): x === y
+            case let (.scan(x), .scan(y)): x === y
             default: false
             }
         }
@@ -89,19 +92,13 @@ enum Paste {
     /// empty or holds nothing that reads as text.
     #if os(macOS)
     static func text(from pasteboard: NSPasteboard) async -> String? {
-        switch content(of: pasteboard) {
-        case .text(let s): return s
-        case .image(let i): return await recognize(i)
-        case nil: return nil
-        }
+        guard let c = content(of: pasteboard) else { return nil }
+        return await text(of: c)
     }
     #else
     static func text(from pasteboard: UIPasteboard) async -> String? {
-        switch content(of: pasteboard) {
-        case .text(let s): return s
-        case .image(let i): return await recognize(i)
-        case nil: return nil
-        }
+        guard let c = content(of: pasteboard) else { return nil }
+        return await text(of: c)
     }
     #endif
 
@@ -251,13 +248,17 @@ enum Paste {
         return a.string.replacingOccurrences(of: "\u{FFFC}", with: "")
     }
 
-    /// A PDF's own text, or the picture of its first page to read when it has none (a scan).
+    /// A PDF's own text, or its pages to read as pictures when it has none (a scan).
     static func pdf(_ data: Data) -> Content? {
         guard let doc = PDFDocument(data: data) else { return nil }
         if let s = doc.string, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .text(s) }
-        guard let page = doc.page(at: 0) else { return nil }
+        if doc.pageCount > 1 { return .scan(Scan(doc)) }
+        return doc.page(at: 0).flatMap(picture).map { .image($0) }
+    }
+
+    /// A page of a scan as a picture, about 200 dpi: small print stays readable for Vision.
+    private static func picture(_ page: PDFPage) -> CGImage? {
         let box = page.bounds(for: .mediaBox)
-        // About 200 dpi: small print stays readable for Vision.
         let scale = min(200.0 / 72.0, 6000 / max(box.width, box.height, 1))
         let w = Int(box.width * scale), h = Int(box.height * scale)
         guard w > 0, h > 0, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
@@ -267,7 +268,35 @@ enum Paste {
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         ctx.scaleBy(x: scale, y: scale)
         page.draw(with: .mediaBox, to: ctx)
-        return ctx.makeImage().map { .image($0) }
+        return ctx.makeImage()
+    }
+
+    /// A scan of several pages (a PDF with no text of its own), read page after page, one picture in memory at a time.
+    /// Until 2026-12-22 only the first page went in, and nothing said that the rest did not.
+    final class Scan: @unchecked Sendable {   // the document is used by one reading at a time (`text`)
+        private let doc: PDFDocument
+        /// A book of scans would hold Vision for an hour: past this many pages the text says where it stopped.
+        static let most = 100
+        init(_ doc: PDFDocument) { self.doc = doc }
+        func text() async -> String {
+            var out: [String] = []
+            for i in 0..<min(doc.pageCount, Self.most) {
+                guard let page = autoreleasepool(invoking: { doc.page(at: i).flatMap(Paste.picture) }) else { continue }
+                let t = await Paste.recognize(page)
+                if !t.isEmpty { out.append(t) }
+            }
+            if doc.pageCount > Self.most, !out.isEmpty { out.append("[\(Self.most) of \(doc.pageCount) pages]") }
+            return out.joined(separator: "\n")
+        }
+    }
+
+    /// The text of whatever was pasted, reading what must be read.
+    static func text(of c: Content) async -> String {
+        switch c {
+        case .text(let s): return s
+        case .image(let i): return await recognize(i)
+        case .scan(let s): return await s.text()
+        }
     }
 
     /// A picture's bytes decoded for reading: nil when they are not a picture ImageIO reads, or one too big to read.
