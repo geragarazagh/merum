@@ -269,7 +269,7 @@ enum Outcome {
             s["shown"] = app.shown
             s["open"] = app.main.current?.title ?? ""
             s["iCloud"] = app.sync != nil
-            s["synced"] = app.sync?.idle ?? false
+            s["synced"] = app.sync?.caughtUp ?? false
         }
         return s
     }

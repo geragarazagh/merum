@@ -1057,7 +1057,9 @@ final class FakeDevice: CloudDatabase, @unchecked Sendable {
         await a.run(); await settle([b])
         eq(b.lib.notes.first?.text, "written offline")
         // No account at all still waits for one to be announced.
-        a.db.accountState = .none
+        check(a.sync.caughtUp)
+        a.db.accountState = .none; a.sync.fetchNow(); await a.run()
+        check(!a.sync.caughtUp, "nothing waits, and nothing is known to be up")
         edit(a.lib, n, NSRange(location: 0, length: 0), "x "); await a.run()
         a.db.accountState = .available(userID: "user-1"); await a.run()
         eq(server.records[n.id]?.text, "written offline")

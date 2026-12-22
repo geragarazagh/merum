@@ -318,6 +318,8 @@ struct Fields: OptionSet {
 
     /// Waiting work, for tests: nothing to send and nothing running.
     var idle: Bool { !running && dirtyText.isEmpty && dirtyFields.isEmpty && deletes.isEmpty && timer == nil }
+    /// iCloud has every change and this device every text: not said with no account, which leaves nothing running either.
+    var caughtUp: Bool { idle && !paused && missing.isEmpty }
     /// Whether a delayed pass (debounce or retry) is scheduled, for tests.
     var retryScheduled: Bool { timer != nil }
 
